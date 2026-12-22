@@ -1,8 +1,7 @@
 // ntwk's core interface: the node (docs/CORE.md 3.8): a store of signed events that tells its
-// clients when it grows. Two interfaces:
+// clients when it grows:
 //
 //   ntwk-node      what the node exports: every app, and every app that syncs, calls these
-//   ntwk-watcher   what a client exports to be told when the node stores events
 //
 // The node reads only an event's core (author, sm, parents) and checks its signature and id. It
 // never reads a body. Who may touch which state machine is the node's grants, per calling actor

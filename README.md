@@ -19,7 +19,7 @@ Nothing here is built yet.
 
 ```
 docs/CORE.md        the design draft: the core, a chat worked through, sync, open questions
-pact/               the node's interface: ntwk-types, ntwk-node, ntwk-watcher
+pact/               the node's interface: ntwk-types, ntwk-node
 tools/recon-sim.py  a simulation of the default syncer's set reconciliation (docs/CORE.md 5.4)
 ```
 

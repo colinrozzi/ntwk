@@ -202,8 +202,9 @@ watch [<sm>...] [<pos>]   a notification for each event stored from now on (or s
                           <pos> <id> <sm>
 ```
 
-As a Pact interface, for actor clients: `pact/` in this repo (`ntwk-types`, `ntwk-node`, and
-`ntwk-watcher`, which a client exports to receive `on-stored`).
+As a Pact interface, for actor clients: `pact/` in this repo (`ntwk-types` and `ntwk-node`). A
+watcher is told by message, not by a call back into it: a watcher that admitted an event while the
+node was calling it would deadlock, each waiting on the other. `node/` implements it, in Rust.
 
 **`watch` resumes.** Each stored event gets the next position in the node's local log (3.4). A
 watcher that restarts, or loses its connection, asks for everything since the last position it saw,

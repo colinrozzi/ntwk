@@ -22,10 +22,18 @@ interface ntwk-node {
         // position (none: from the start), at most limit (the node may give fewer)
         list: func(sm: sm-id, after: option<pos>, limit: u32) -> result<page, node-error>
 
-        // From now on, call the caller's ntwk-watcher.on-stored for each event stored in these
+        // From now on, send the watcher (an actor id) a message for each event stored in these
         // state machines (none: every one the caller may read). With since, first every one stored
-        // after that position, so a client that restarts misses nothing. Answers the watch's id
-        watch: func(sms: option<list<sm-id>>, since: option<pos>) -> result<string, node-error>
+        // after that position, so a client that restarts misses nothing. Answers the watch's id.
+        //
+        // A message, not a call back: a watcher that admits while the node calls it would wait on
+        // the node as the node waits on it. The message is text, a header line, then a line per
+        // event, oldest first, at most 64 to a message:
+        //   ntwk-stored <watch-id>
+        //   <pos> <id> <sm|-> <author> <parent,...|->
+        // A notification is a hint: the watcher keeps the last pos it handled, and after a
+        // restart watches since it
+        watch: func(watcher: string, sms: option<list<sm-id>>, since: option<pos>) -> result<string, node-error>
 
         // Stop a watch
         unwatch: func(watch-id: string) -> result<_, node-error>
