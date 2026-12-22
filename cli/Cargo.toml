@@ -1,0 +1,19 @@
+[package]
+name = "ntwk-cli"
+version = "0.1.0"
+edition = "2021"
+description = "ntwk's first app: the actor behind the ntwk command"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+packr-guest = "0.24"
+theater-guest = { path = "../../theater/crates/theater-guest" }
+sha2 = { version = "0.10", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true

@@ -31,7 +31,5 @@ cd host && nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#libiconv nixpkgs#pkg-co
 ## Not yet
 
 - Grants: every caller may do everything (docs/CORE.md 7, question 6).
-- A caller outside Theater: the CLI, scripts and other languages need a door (a socket that speaks
-  these exports), as field-node has.
 - Typed errors reach a host caller as their debug text: Theater's host call path turns an export's
   `err` into a string.
