@@ -1,0 +1,441 @@
+//! The protocol between in-memory peers: each an app with a node of its own (a map of events,
+//! checked as a node checks them) and a policy, joined by a network that carries bytes until it's
+//! quiet. No Theater, no sockets.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
+use ntwk_sync::{App, Out, Sync};
+use sha2::{Digest, Sha256};
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+// ── events ──────────────────────────────────────────────────────────────────
+
+/// An event file (signature, then text), and its id
+fn event(k: &SigningKey, sm: Option<&str>, body: &str) -> (String, Vec<u8>) {
+    let mut t = format!("ntwk 1\nauthor {}\n", hex(k.verifying_key().as_bytes()));
+    if let Some(sm) = sm {
+        t.push_str(&format!("sm {sm}\n"));
+    }
+    t.push_str(&format!("body {}\n{body}", body.len()));
+    let id = hex(&Sha256::digest(t.as_bytes()));
+    let mut file = k.sign(id.as_bytes()).to_bytes().to_vec();
+    file.extend_from_slice(t.as_bytes());
+    (id, file)
+}
+
+/// An event's machine: its sm line, or its own id
+fn machine(text: &[u8]) -> Option<String> {
+    let t = std::str::from_utf8(text).ok()?;
+    for line in t.lines() {
+        if let Some(sm) = line.strip_prefix("sm ") {
+            return Some(sm.to_string());
+        }
+        if line.starts_with("body ") {
+            break;
+        }
+    }
+    Some(hex(&Sha256::digest(text)))
+}
+
+/// A chat with n posts: its genesis first
+fn chat(k: &SigningKey, name: &str, n: usize) -> Vec<(String, Vec<u8>)> {
+    let g = event(k, None, &format!("kind chat\nname {name}\n"));
+    let mut out = vec![g.clone()];
+    for i in 0..n {
+        out.push(event(k, Some(&g.0), &format!("{name} {i}")));
+    }
+    out
+}
+
+// ── an app ──────────────────────────────────────────────────────────────────
+
+struct Mem {
+    key: SigningKey,
+    /// a different key to claim than the one it signs with
+    claims: Option<String>,
+    events: BTreeMap<String, Vec<u8>>,
+    machine_of: BTreeMap<String, String>,
+    everything: bool,
+    rules: BTreeMap<String, BTreeSet<String>>,
+    /// stored since the network last told the protocol
+    fresh: Vec<String>,
+    nonces: u64,
+}
+
+impl Mem {
+    fn new(seed: u8, everything: bool) -> Self {
+        Mem {
+            key: SigningKey::from_bytes(&[seed; 32]),
+            claims: None,
+            events: BTreeMap::new(),
+            machine_of: BTreeMap::new(),
+            everything,
+            rules: BTreeMap::new(),
+            fresh: Vec::new(),
+            nonces: 0,
+        }
+    }
+
+    fn me(&self) -> String {
+        hex(self.key.verifying_key().as_bytes())
+    }
+
+    /// Store as a node does: the id is the text's sha256, signed by its author
+    fn store(&mut self, file: &[u8]) -> Result<String, String> {
+        let (sig, text) = file.split_at(64);
+        let id = hex(&Sha256::digest(text));
+        let author = std::str::from_utf8(text).ok().and_then(|t| t.lines().nth(1)?.strip_prefix("author ").map(str::to_string)).ok_or("no author")?;
+        let k = VerifyingKey::from_bytes(&<[u8; 32]>::try_from(hex_bytes(&author).as_slice()).map_err(|_| "bad key")?).map_err(|_| "bad key")?;
+        k.verify(id.as_bytes(), &ed25519_dalek::Signature::from_bytes(&<[u8; 64]>::try_from(sig).unwrap())).map_err(|_| "bad signature")?;
+        if self.events.insert(id.clone(), file.to_vec()).is_none() {
+            self.machine_of.insert(id.clone(), machine(text).ok_or("no machine")?);
+            self.fresh.push(id.clone());
+        }
+        Ok(id)
+    }
+
+    fn holds(&self, ids: &[(String, Vec<u8>)]) -> bool {
+        ids.iter().all(|(id, _)| self.events.contains_key(id))
+    }
+
+    fn machines(&self) -> BTreeSet<String> {
+        self.machine_of.values().cloned().collect()
+    }
+}
+
+fn hex_bytes(s: &str) -> Vec<u8> {
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+}
+
+impl App for Mem {
+    fn key(&self) -> String {
+        self.claims.clone().unwrap_or_else(|| self.me())
+    }
+    fn sign(&mut self, data: &[u8]) -> Result<[u8; 64], String> {
+        Ok(self.key.sign(data).to_bytes())
+    }
+    fn nonce(&mut self) -> String {
+        self.nonces += 1;
+        format!("{:032x}", self.nonces)
+    }
+    fn knows(&self, key: &str) -> bool {
+        key == self.me() || self.rules.values().any(|ks| ks.contains(key))
+    }
+    fn offer(&self, key: &str) -> Vec<String> {
+        let mut out: BTreeSet<String> = self.rules.iter().filter(|(_, ks)| key == self.me() || ks.contains(key)).map(|(s, _)| s.clone()).collect();
+        if key == self.me() && self.everything {
+            out.extend(self.machines());
+        }
+        out.into_iter().collect()
+    }
+    fn take_up(&mut self, key: &str, scope: &str) -> bool {
+        if key == self.me() && self.everything {
+            self.rules.entry(scope.to_string()).or_default();
+            return true;
+        }
+        false
+    }
+    fn ids(&self, scope: &str, prefix: &str) -> Vec<String> {
+        self.machine_of.iter().filter(|(id, sm)| *sm == scope && id.starts_with(prefix)).map(|(id, _)| id.clone()).collect()
+    }
+    fn scopes_of(&self, text: &[u8]) -> Vec<String> {
+        machine(text).into_iter().collect()
+    }
+    fn get(&mut self, ids: &[String]) -> Vec<(String, Vec<u8>)> {
+        ids.iter().filter_map(|id| Some((id.clone(), self.events.get(id)?.clone()))).collect()
+    }
+    fn admit(&mut self, file: &[u8]) -> Result<String, String> {
+        self.store(file)
+    }
+}
+
+// ── a network ───────────────────────────────────────────────────────────────
+
+struct Peer {
+    app: Mem,
+    sync: Sync,
+}
+
+#[derive(Default)]
+struct Net {
+    peers: Vec<Peer>,
+    /// (peer, conn) -> (peer, conn) at the other end
+    links: BTreeMap<(usize, String), (usize, String)>,
+    queue: VecDeque<(usize, String, Vec<u8>)>,
+    /// bytes carried, by the peer that sent them
+    carried: BTreeMap<usize, usize>,
+    closed: Vec<(usize, String, String)>,
+}
+
+impl Net {
+    fn add(&mut self, app: Mem) -> usize {
+        self.peers.push(Peer { app, sync: Sync::new() });
+        self.peers.len() - 1
+    }
+
+    fn take(&mut self, from: usize, out: Out) {
+        for (conn, bytes) in out.send {
+            *self.carried.entry(from).or_default() += bytes.len();
+            if let Some((to, their)) = self.links.get(&(from, conn.clone())) {
+                self.queue.push_back((*to, their.clone(), bytes));
+            }
+        }
+        for (conn, why) in out.close {
+            self.closed.push((from, conn.clone(), why));
+            if let Some((to, their)) = self.links.remove(&(from, conn.clone())) {
+                self.links.remove(&(to, their.clone()));
+                self.peers[to].sync.closed(&their);
+            }
+        }
+    }
+
+    /// Peer a connects to peer b
+    fn connect(&mut self, a: usize, b: usize) {
+        let (ca, cb) = (format!("{a}->{b}"), format!("{a}<-{b}"));
+        self.links.insert((a, ca.clone()), (b, cb.clone()));
+        self.links.insert((b, cb.clone()), (a, ca.clone()));
+        let p = &mut self.peers[a];
+        let out = p.sync.open(&mut p.app, &ca, true);
+        self.take(a, out);
+        let p = &mut self.peers[b];
+        let out = p.sync.open(&mut p.app, &cb, false);
+        self.take(b, out);
+        self.run();
+    }
+
+    /// The node of a peer stored events: tell its protocol
+    fn told(&mut self, i: usize) {
+        let p = &mut self.peers[i];
+        let fresh: Vec<(String, Vec<String>)> = p.app.fresh.drain(..).map(|id| {
+            let sm = p.app.machine_of[&id].clone();
+            (id, vec![sm])
+        }).collect();
+        if !fresh.is_empty() {
+            let out = p.sync.stored(&mut p.app, &fresh);
+            self.take(i, out);
+        }
+    }
+
+    /// Carry bytes until nothing moves
+    fn run(&mut self) {
+        let mut steps = 0;
+        loop {
+            for i in 0..self.peers.len() {
+                self.told(i);
+            }
+            let Some((to, conn, bytes)) = self.queue.pop_front() else { break };
+            if !self.links.contains_key(&(to, conn.clone())) {
+                continue;
+            }
+            let p = &mut self.peers[to];
+            let out = p.sync.receive(&mut p.app, &conn, &bytes);
+            self.take(to, out);
+            steps += 1;
+            assert!(steps < 1_000_000, "the network never went quiet");
+        }
+    }
+
+    /// Peer i's app changed its policy
+    fn refresh(&mut self, i: usize) {
+        let p = &mut self.peers[i];
+        let out = p.sync.refresh(&mut p.app);
+        self.take(i, out);
+        self.run();
+    }
+
+    /// An event made at peer i's node
+    fn post(&mut self, i: usize, ev: &(String, Vec<u8>)) {
+        self.peers[i].app.store(&ev.1).unwrap();
+        self.run();
+    }
+
+    fn quiet_bytes(&mut self) -> usize {
+        std::mem::take(&mut self.carried).values().sum()
+    }
+}
+
+// ── the tests ───────────────────────────────────────────────────────────────
+
+/// Thousands of events, two thirds on each side: one connect, and both hold all of them
+#[test]
+fn reconcile_thousands_both_ways() {
+    let k = SigningKey::from_bytes(&[9; 32]);
+    let all = chat(&k, "big", 4999);
+    let (mut a, mut b) = (Mem::new(1, true), Mem::new(1, true));
+    for (i, ev) in all.iter().enumerate() {
+        if i < 3500 {
+            a.store(&ev.1).unwrap();
+        }
+        if i == 0 || i >= 1500 {
+            b.store(&ev.1).unwrap();
+        }
+    }
+    a.fresh.clear();
+    b.fresh.clear();
+    let mut net = Net::default();
+    let (a, b) = (net.add(a), net.add(b));
+    net.connect(a, b);
+    assert!(net.peers[a].app.holds(&all) && net.peers[b].app.holds(&all));
+    assert_eq!(net.peers[a].app.events.len(), 5000);
+    let bytes = net.quiet_bytes();
+    let event_bytes: usize = all.iter().skip(1).map(|e| e.1.len()).sum::<usize>() * 2 / 3;
+    println!("reconciled 3500 missing events: {bytes} bytes, events alone ~{event_bytes}");
+}
+
+/// Two peers in step: connecting again costs a handshake and one range, not the events
+#[test]
+fn in_step_costs_almost_nothing() {
+    let k = SigningKey::from_bytes(&[9; 32]);
+    let all = chat(&k, "big", 2000);
+    let mut net = Net::default();
+    let (mut a, mut b) = (Mem::new(1, true), Mem::new(1, true));
+    for ev in &all {
+        a.store(&ev.1).unwrap();
+        b.store(&ev.1).unwrap();
+    }
+    a.fresh.clear();
+    b.fresh.clear();
+    let (a, b) = (net.add(a), net.add(b));
+    net.connect(a, b);
+    let bytes = net.quiet_bytes();
+    assert!(bytes < 1000, "{bytes} bytes for two peers in step");
+}
+
+/// Push: an event stored at one node reaches every connected peer, through one in between, and
+/// isn't sent back to the peer it came from
+#[test]
+fn push_crosses_and_doesnt_echo() {
+    let k = SigningKey::from_bytes(&[9; 32]);
+    let c = chat(&k, "line", 0);
+    let mut net = Net::default();
+    let (a, b, d) = (net.add(Mem::new(1, true)), net.add(Mem::new(1, true)), net.add(Mem::new(1, true)));
+    net.post(a, &c[0]);
+    net.connect(a, b);
+    net.connect(d, b);
+    assert!(net.peers[d].app.holds(&c));
+    net.quiet_bytes();
+
+    let ev = event(&k, Some(&c[0].0), "pushed");
+    net.post(a, &ev);
+    assert!(net.peers[b].app.holds(&[ev.clone()]) && net.peers[d].app.holds(&[ev.clone()]));
+    // a sent it to b, b to d: nothing back to a
+    assert_eq!(net.carried.get(&d).copied().unwrap_or(0), 0, "d sent nothing");
+    let from_b = net.carried[&b];
+    assert!(from_b < ev.1.len() + 32, "b sent it once (to d), {from_b} bytes");
+}
+
+/// Everything between my own nodes: a machine only one of them has is taken up by the other
+#[test]
+fn my_nodes_take_up_each_others_machines() {
+    let k = SigningKey::from_bytes(&[9; 32]);
+    let (x, y) = (chat(&k, "x", 5), chat(&k, "y", 5));
+    let mut net = Net::default();
+    let (a, b) = (net.add(Mem::new(1, true)), net.add(Mem::new(1, true)));
+    for ev in &x {
+        net.post(a, ev);
+    }
+    for ev in &y {
+        net.post(b, ev);
+    }
+    net.connect(a, b);
+    assert!(net.peers[a].app.holds(&y) && net.peers[b].app.holds(&x));
+    // and a machine made later is taken up live
+    let z = chat(&k, "z", 2);
+    for ev in &z {
+        net.post(b, ev);
+    }
+    assert!(net.peers[a].app.holds(&z));
+}
+
+/// Someone else's node gets only the machine both sides named for each other's key: not before,
+/// not another machine, not later events of another machine
+#[test]
+fn another_key_gets_only_what_was_shared() {
+    let k = SigningKey::from_bytes(&[9; 32]);
+    let (shared, private) = (chat(&k, "shared", 40), chat(&k, "private", 40));
+    let mut net = Net::default();
+    let (a, o) = (net.add(Mem::new(1, true)), net.add(Mem::new(2, true)));
+    for ev in shared.iter().chain(private.iter()) {
+        net.post(a, ev);
+    }
+    net.connect(o, a);
+    assert!(net.peers[o].app.events.is_empty());
+    assert!(!net.links.contains_key(&(o, format!("{o}->{a}"))), "a key no rule names is dropped");
+
+    let (ka, ko) = (net.peers[a].app.me(), net.peers[o].app.me());
+    net.peers[a].app.rules.entry(shared[0].0.clone()).or_default().insert(ko);
+    net.peers[o].app.rules.entry(shared[0].0.clone()).or_default().insert(ka);
+    net.connect(o, a);
+    assert!(net.peers[o].app.holds(&shared));
+    assert_eq!(net.peers[o].app.events.len(), shared.len());
+
+    net.post(a, &event(&k, Some(&private[0].0), "still private"));
+    let live = event(&k, Some(&shared[0].0), "live");
+    net.post(a, &live);
+    assert!(net.peers[o].app.holds(&[live]));
+    assert_eq!(net.peers[o].app.events.len(), shared.len() + 1);
+}
+
+/// A scope named later, on a connection already open, starts syncing then
+#[test]
+fn a_scope_named_later_syncs_on_the_open_connection() {
+    let k = SigningKey::from_bytes(&[9; 32]);
+    let x = chat(&k, "x", 10);
+    let mut net = Net::default();
+    let (a, b) = (net.add(Mem::new(1, false)), net.add(Mem::new(1, false)));
+    for ev in &x {
+        net.post(a, ev);
+    }
+    net.connect(a, b);
+    assert!(net.peers[b].app.events.is_empty(), "nothing named, nothing synced");
+    net.peers[a].app.rules.entry(x[0].0.clone()).or_default();
+    net.refresh(a);
+    assert!(net.peers[b].app.events.is_empty(), "named on one side only");
+    net.peers[b].app.rules.entry(x[0].0.clone()).or_default();
+    net.refresh(b);
+    assert!(net.peers[b].app.holds(&x));
+}
+
+/// A peer that claims a key it can't sign for is dropped
+#[test]
+fn a_claimed_key_must_sign() {
+    let mut net = Net::default();
+    let mut liar = Mem::new(2, true);
+    liar.claims = Some(hex(SigningKey::from_bytes(&[1; 32]).verifying_key().as_bytes()));
+    let k = SigningKey::from_bytes(&[9; 32]);
+    let x = chat(&k, "x", 3);
+    let a = net.add(Mem::new(1, true));
+    for ev in &x {
+        net.post(a, ev);
+    }
+    // the liar would sync x with a, so it's a that has to catch it
+    liar.rules.entry(x[0].0.clone()).or_default().insert(net.peers[a].app.me());
+    let l = net.add(liar);
+    net.connect(l, a);
+    assert!(net.peers[l].app.events.is_empty());
+    assert!(net.closed.iter().any(|(p, _, why)| *p == a && why.contains("doesn't verify")), "{:?}", net.closed);
+}
+
+/// An event of a machine not synced on a connection is dropped, not admitted
+#[test]
+fn an_event_outside_the_scopes_is_dropped() {
+    let k = SigningKey::from_bytes(&[9; 32]);
+    let (x, y) = (chat(&k, "x", 1), chat(&k, "y", 1));
+    let mut net = Net::default();
+    let (a, b) = (net.add(Mem::new(1, false)), net.add(Mem::new(1, false)));
+    net.peers[a].app.rules.entry(x[0].0.clone()).or_default();
+    net.peers[b].app.rules.entry(x[0].0.clone()).or_default();
+    net.connect(a, b);
+    // a's side sends b an event of y, which they don't sync
+    let mut frame = format!("{}\nevent ", 6 + y[1].1.len()).into_bytes();
+    frame.extend_from_slice(&y[1].1);
+    let conn = format!("{a}<-{b}");
+    let p = &mut net.peers[b];
+    let out = p.sync.receive(&mut p.app, &conn, &frame);
+    assert!(out.close.is_empty());
+    assert!(net.peers[b].app.events.is_empty());
+}

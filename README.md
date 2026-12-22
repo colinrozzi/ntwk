@@ -6,14 +6,14 @@ The core is small on purpose. A **node** is a store: it checks an event's signat
 it, and tells its clients each time it stores one. Everything else is outside it:
 
 - **apps** read the events and compute the state themselves;
-- **syncers** (a role an app takes on, or the default syncer) move a state machine's events between
-  machines, each by the method the state machine's genesis names.
+- **syncers** move a state machine's events between nodes: a role an app plays with the sync
+  library (`sync/`), or the default syncer (`syncer/`) for a node no app syncs.
 
 An event's core is `author`, `sm` (the state machine it belongs to, named by its genesis's id) and
 `parent`s; everything else is in its body. Order comes from ancestry alone, never arrival.
 
 ntwk is the next shape of colinrozzi/field and field-node, which keep running the network meanwhile.
-So far one machine, no sync: the node, and a first app behind the `ntwk` command.
+So far: the node, the sync library and default syncer, and `ntwk`, which runs a node and debugs it.
 
 ## Try it
 
@@ -38,12 +38,22 @@ Apps live in their own repos and bring their own node through ntwk-host: ntwk-ch
 
 ## Syncing
 
-A host that wants its node kept in step starts the default syncer beside it (`ntwk up` does). It
+Syncing is a role an app plays: the app knows what its state machines mean (which belong
+together, who may have them, what to fetch now and what later), so it decides what to sync and
+with whom. The protocol itself is a library, `sync/` (ntwk-sync): no I/O, bytes in and bytes out,
+so the same crate runs in an actor and in plain tests. The app owns its connections and plugs in
+its node and its policy (the `App` trait); the library does the handshake, reconciliation and push,
+the same for every app, so any two nodes can sync what their apps both allow. What it syncs are
+*scopes*: sets of events the app names, one state machine or a project and all its tickets,
+reconciled as one set.
+
+`syncer/` is the default syncer: the library in an actor of its own, each scope one state machine,
+for a host that wants its node synced without an app doing it (`ntwk up` starts one). It
 syncs per state machine: two syncers prove their keys to each other, each names the machines it
 syncs and may serve to the other's key, and for each machine both named they reconcile (the sum
 and count of its ids under a hex prefix, split 16 ways until a range holds 32 or fewer, then the
 ids themselves) and push each new event from then on. Nothing of any other machine is offered,
-fetched or accepted on that connection. See `syncer/actor/src/lib.rs`.
+fetched or accepted on that connection. See `sync/src/lib.rs`.
 
 What a machine syncs with is up to its owner: `sync(sm, keys)` syncs it with my own nodes and those
 keys' nodes. Keys are one folder per person (`$NTWK_KEYS`, or `~/.local/share/ntwk/keys`), so every
