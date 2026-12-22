@@ -38,6 +38,10 @@ use tokio::sync::{mpsc, oneshot};
 /// The node, built from ../node
 pub const NODE_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../node/target/wasm32-unknown-unknown/release/ntwk_node.wasm"));
 
+/// What a node runs with, for an app that spawns its node as a child: node/manifest.toml, its
+/// `{store}` to fill in. The runtime handler must hold [`NODE_WASM`] as the built-in `ntwk-node`
+pub const NODE_MANIFEST: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../node/manifest.toml"));
+
 /// The key folder every host of mine shares: `$NTWK_KEYS`, or `~/.local/share/ntwk/keys`
 pub fn default_keys() -> PathBuf {
     if let Some(k) = std::env::var_os("NTWK_KEYS") {

@@ -1,0 +1,19 @@
+# What an ntwk node runs with, for an app that spawns one (as its child, through the runtime
+# handler). Fill in {store}: an absolute path, a folder of the node's own, inside the spawner's
+# filesystem grant. The node's wasm is ntwk-host's NODE_WASM, built into the runtime by this name.
+name = "ntwk-node"
+version = "0.1.0"
+package = "ntwk-node"
+
+# its id, its log
+[[handler]]
+type = "self"
+
+# where it keeps its events
+[[handler]]
+type = "filesystem"
+path = "{store}"
+
+# how it tells its watchers
+[[handler]]
+type = "message-server"
