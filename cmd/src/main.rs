@@ -187,7 +187,11 @@ async fn serve(app: Arc<App>, stream: UnixStream) -> Result<(), String> {
     let synced = match words.as_slice() {
         ["sync"] => Some(app.syncer.status().await),
         ["peer", address] => Some(app.syncer.add_peer(address).await.map(|_| format!("syncing with {address} when it's up\n"))),
-        ["trust", key] => Some(app.syncer.trust(key).await.map(|_| format!("trusting {key}\n"))),
+        ["sync", sm, keys @ ..] => {
+            let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+            let with = if keys.is_empty() { "your own nodes".to_string() } else { format!("your own nodes and {}", keys.join(", ")) };
+            Some(app.syncer.sync(sm, &keys).await.map(|_| format!("syncing {sm} with {with}\n")))
+        }
         _ => None,
     };
     if let Some(r) = synced {

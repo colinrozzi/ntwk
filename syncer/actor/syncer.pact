@@ -41,8 +41,10 @@ exports {
     ntwk:sync/syncer.setup: func(node: string, listen: string) -> result<string, string>,
     // a peer to stay connected to, as host:port
     ntwk:sync/syncer.add-peer: func(address: string) -> result<_, string>,
-    // a key whose nodes may sync with this one (besides this syncer's own key)
-    ntwk:sync/syncer.trust: func(key: string) -> result<_, string>,
+    // sync a state machine with the nodes of these keys, and with my own nodes
+    ntwk:sync/syncer.sync: func(sm: string, keys: list<string>) -> result<_, string>,
+    // sync every state machine with my own nodes, taking up any they have
+    ntwk:sync/syncer.everything: func(on: bool) -> result<_, string>,
     // connect to the peers it isn't connected to: the host calls it every few seconds
     ntwk:sync/syncer.tick: func() -> result<_, string>,
     // a line per peer

@@ -1,35 +1,46 @@
-//! ntwk's default syncer (docs/CORE.md 5): keeps a node's events in step with its peers' nodes.
+//! ntwk's default syncer (docs/CORE.md 5): keeps a node's state machines in step with its peers'.
 //!
 //! To its node it is one more client: it watches it (every event, from the first) to keep its own
-//! index of ids, and admits what peers send it. It knows nothing of any state machine.
+//! index, one set of ids per state machine, and admits what peers send it. It reads an event only
+//! to learn its state machine.
+//!
+//! **What it syncs, and with whom**, is set by whoever owns each state machine:
+//!
+//! - `sync(sm, keys)`: sync this machine with nodes holding these keys, and with my own nodes (the
+//!   ones holding this syncer's key: every node of mine shares a key folder).
+//! - `everything(true)`: sync every machine with my own nodes, and take up any machine they have.
+//!   Between my own nodes, that's the rule.
 //!
 //! With each peer, over TCP:
 //!
 //! 1. **hello**: each side says its key and a fresh nonce, then signs the other's nonce, so each
-//!    knows the other holds the key it claims. A peer is synced with if its key is this syncer's
-//!    own (another of my nodes: they share a key folder) or one it was told to trust.
-//! 2. **reconcile**: the side that connected sends the sum and count of every id it holds. The
-//!    other compares with its own: equal, and that range is done; different, and it splits the
-//!    range by the next hex digit (16 ways) and sends each part's sum and count, or, once its part
-//!    holds 32 ids or fewer, the ids themselves. Each side answers a list of ids with the events
-//!    the other lacks, and asks for the ones it lacks.
-//! 3. **push**: from then on, each event its node stores is sent to every peer at once (not back
-//!    to the one it came from).
+//!    knows the other holds the key it claims. A peer whose key no rule names is dropped.
+//! 2. **subscribe**: each side names the machines it syncs and may serve to the other's key. A
+//!    machine both sides named is active on the connection; nothing else is offered, fetched or
+//!    accepted on it.
+//! 3. **reconcile**, per active machine, started by the side that connected: the sum and count of
+//!    the machine's ids under a hex prefix. Equal, and that range is done; different, and it splits
+//!    by the next hex digit (16 ways), or, once a part holds 32 ids or fewer, sends the ids
+//!    themselves. Each side answers a list with the events the other lacks, and asks for the ones
+//!    it lacks.
+//! 4. **push**: from then on, each event its node stores goes at once to every peer its machine is
+//!    active with (not back to the one it came from).
 //!
 //! Frames: `<len>\n<payload>`, the payload a word and its arguments:
 //!
 //! ```text
 //! hello <key> <nonce>
-//! auth <signature hex>          over "ntwk-sync 1 <the other side's nonce>"
-//! range <prefix|-> <sum> <count>
-//! have <prefix|-> <id>...
+//! auth <signature hex>               over "ntwk-sync 1 <the other side's nonce>"
+//! subscribe <sm>...
+//! range <sm> <prefix|-> <sum> <count>
+//! have <sm> <prefix|-> <id>...
 //! want <id>...
 //! event <64-byte signature><text>
 //! ```
 //!
-//! Not yet: choosing per state machine what to sync and with whom; encryption (anyone on the path
-//! can read what's synced); binding the handshake to the connection (a peer that relays both
-//! sides' hellos could pass as either).
+//! Not yet: unsubscribing a live connection; encryption (anyone on the path can read what's
+//! synced); binding the handshake to the connection (a peer that relays both sides' hellos could
+//! pass as either).
 
 #![no_std]
 
@@ -43,6 +54,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use ed25519_dalek::{Signature, VerifyingKey};
 use packr_guest::{export, import, pack_types, Value, ValueType};
+use sha2::{Digest, Sha256};
 use theater_guest::StateCell;
 
 packr_guest::setup_guest!();
@@ -106,10 +118,22 @@ struct Conn {
     nonce: String,
     /// the other side's key, once it said hello
     key: Option<String>,
-    /// the other side proved its key, and it may sync
+    /// the other side proved its key, and some rule names it
     verified: bool,
-    /// this side connected (and so starts the reconcile)
+    /// this side connected (and so starts each machine's reconcile)
     initiator: bool,
+    /// machines this side subscribed to on it
+    ours: BTreeSet<String>,
+    /// machines the other side subscribed to
+    theirs: BTreeSet<String>,
+    /// machines whose reconcile this side started
+    started: BTreeSet<String>,
+}
+
+impl Conn {
+    fn active(&self, sm: &str) -> bool {
+        self.ours.contains(sm) && self.theirs.contains(sm)
+    }
 }
 
 struct Peer {
@@ -117,20 +141,63 @@ struct Peer {
     conn: Option<String>,
 }
 
+/// Who a machine syncs with besides my own nodes
+struct Rule {
+    keys: BTreeSet<String>,
+}
+
 struct Syncer {
     node: String,
     key: String,
-    ids: BTreeSet<String>,
-    trusted: BTreeSet<String>,
+    /// every machine's ids, as the node stored them
+    index: BTreeMap<String, BTreeSet<String>>,
+    /// each id's machine
+    machine_of: BTreeMap<String, String>,
+    rules: BTreeMap<String, Rule>,
+    everything: bool,
     peers: Vec<Peer>,
     conns: BTreeMap<String, Conn>,
     /// events a peer sent, by the connection they came on: not pushed back to it
     came_from: BTreeMap<String, String>,
 }
 
+impl Syncer {
+    /// May a node holding `key` sync `sm` with this one?
+    fn allows(&self, key: &str, sm: &str) -> bool {
+        if key == self.key {
+            return self.everything || self.rules.contains_key(sm);
+        }
+        self.rules.get(sm).map_or(false, |r| r.keys.contains(key))
+    }
+
+    /// Does any rule name this key?
+    fn knows(&self, key: &str) -> bool {
+        key == self.key || self.rules.values().any(|r| r.keys.contains(key))
+    }
+
+    /// The machines this side would sync with a node holding `key`
+    fn offer(&self, key: &str) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = self.rules.keys().filter(|sm| self.allows(key, sm)).cloned().collect();
+        if key == self.key && self.everything {
+            out.extend(self.index.keys().cloned());
+        }
+        out
+    }
+}
+
 static SYNCER: StateCell<Syncer> = StateCell::new();
 
 // ── small things ────────────────────────────────────────────────────────────
+
+fn hex(b: &[u8]) -> String {
+    const D: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(b.len() * 2);
+    for x in b {
+        s.push(D[(x >> 4) as usize] as char);
+        s.push(D[(x & 15) as usize] as char);
+    }
+    s
+}
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
     if s.len() % 2 != 0 {
@@ -192,6 +259,23 @@ fn unit_ok() -> Value {
     unit_answer(Ok(()))
 }
 
+/// An event text's state machine: its `sm` line, or, for a genesis, its own id. Only the core's
+/// head is read, up to `body`
+fn machine_of_text(text: &[u8]) -> Option<String> {
+    let mut rest = text;
+    loop {
+        let end = rest.iter().position(|&b| b == b'\n')?;
+        let line = core::str::from_utf8(&rest[..end]).ok()?;
+        rest = &rest[end + 1..];
+        if let Some(sm) = line.strip_prefix("sm ") {
+            return is_id(sm).then(|| sm.to_string());
+        }
+        if line.starts_with("body ") {
+            return Some(hex(&Sha256::digest(text)));
+        }
+    }
+}
+
 // ── the node ────────────────────────────────────────────────────────────────
 
 fn node(f: &str, args: Vec<Value>) -> Result<Value, String> {
@@ -225,16 +309,22 @@ fn events(ids: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
 
 // ── the index ───────────────────────────────────────────────────────────────
 
-/// The ids under a prefix ("" for all)
-fn under(ids: &BTreeSet<String>, prefix: &str) -> Vec<String> {
+fn no_ids() -> BTreeSet<String> {
+    BTreeSet::new()
+}
+
+/// A machine's ids under a prefix ("" for all)
+fn under(sy: &Syncer, sm: &str, prefix: &str) -> Vec<String> {
+    let empty = no_ids();
+    let ids = sy.index.get(sm).unwrap_or(&empty);
     ids.range(prefix.to_string()..).take_while(|i| i.starts_with(prefix)).cloned().collect()
 }
 
-/// The sum mod 2^256 of the ids under a prefix, as hex, and how many there are
-fn fingerprint(ids: &BTreeSet<String>, prefix: &str) -> (String, usize) {
+/// The sum mod 2^256 of a machine's ids under a prefix, as hex, and how many there are
+fn fingerprint(sy: &Syncer, sm: &str, prefix: &str) -> (String, usize) {
     let mut sum = [0u64; 4];
     let mut count = 0;
-    for id in ids.range(prefix.to_string()..).take_while(|i| i.starts_with(prefix)) {
+    for id in under(sy, sm, prefix) {
         count += 1;
         let mut carry = 0u128;
         for limb in (0..4).rev() {
@@ -298,12 +388,71 @@ fn frames(conn: &str) -> Result<Vec<Vec<u8>>, String> {
     })
 }
 
+// ── machines on a connection ────────────────────────────────────────────────
+
+/// Subscribe a verified connection to every machine this side would sync with its key and hasn't
+/// yet; then, as the side that connected, start the reconcile of each machine newly active
+fn refresh(conn: &str) {
+    let new: Vec<String> = SYNCER.with_mut(|sy| {
+        let Some(key) = sy.conns.get(conn).filter(|c| c.verified).and_then(|c| c.key.clone()) else { return Vec::new() };
+        let offer = sy.offer(&key);
+        let c = sy.conns.get_mut(conn).unwrap();
+        let new: Vec<String> = offer.into_iter().filter(|sm| !c.ours.contains(sm)).collect();
+        c.ours.extend(new.iter().cloned());
+        new
+    });
+    for batch in new.chunks(64) {
+        send(conn, format!("subscribe {}", batch.join(" ")).as_bytes());
+    }
+    start_reconciles(conn);
+}
+
+fn start_reconciles(conn: &str) {
+    let ready: Vec<(String, String, usize)> = SYNCER.with_mut(|sy| {
+        let Some(c) = sy.conns.get(conn) else { return Vec::new() };
+        if !c.initiator {
+            return Vec::new();
+        }
+        let todo: Vec<String> = c.ours.iter().filter(|sm| c.theirs.contains(*sm) && !c.started.contains(*sm)).cloned().collect();
+        let out = todo.iter().map(|sm| {
+            let (sum, count) = fingerprint(sy, sm, "");
+            (sm.clone(), sum, count)
+        });
+        let out: Vec<_> = out.collect();
+        sy.conns.get_mut(conn).unwrap().started.extend(todo);
+        out
+    });
+    for (sm, sum, count) in ready {
+        send(conn, format!("range {} - {} {}", sm, sum, count).as_bytes());
+    }
+}
+
+/// Every connection: subscribe it to what it should now sync
+fn refresh_all() {
+    let conns: Vec<String> = SYNCER.with(|sy| sy.conns.keys().cloned().collect());
+    for c in conns {
+        refresh(&c);
+    }
+}
+
 // ── a peer ──────────────────────────────────────────────────────────────────
 
 fn open(conn: &str, initiator: bool) {
     let nonce = format!("{:016x}{:016x}", random_u64(), random_u64());
     let key = SYNCER.with_mut(|sy| {
-        sy.conns.insert(conn.to_string(), Conn { buf: Vec::new(), nonce: nonce.clone(), key: None, verified: false, initiator });
+        sy.conns.insert(
+            conn.to_string(),
+            Conn {
+                buf: Vec::new(),
+                nonce: nonce.clone(),
+                key: None,
+                verified: false,
+                initiator,
+                ours: BTreeSet::new(),
+                theirs: BTreeSet::new(),
+                started: BTreeSet::new(),
+            },
+        );
         sy.key.clone()
     });
     send(conn, format!("hello {} {}", key, nonce).as_bytes());
@@ -327,6 +476,10 @@ fn hang_up(conn: &str, why: &str) {
     drop_conn(conn);
 }
 
+fn text_of(rest: &[u8], what: &str) -> Result<String, String> {
+    String::from_utf8(rest.to_vec()).map_err(|_| format!("{}: not text", what))
+}
+
 fn handle(conn: &str, frame: &[u8]) -> Result<(), String> {
     let word_end = frame.iter().position(|&b| b == b' ').unwrap_or(frame.len());
     let word = core::str::from_utf8(&frame[..word_end]).map_err(|_| "a frame that isn't text")?;
@@ -335,7 +488,7 @@ fn handle(conn: &str, frame: &[u8]) -> Result<(), String> {
 
     match word {
         "hello" => {
-            let text = core::str::from_utf8(rest).map_err(|_| "hello: not text")?;
+            let text = text_of(rest, "hello")?;
             let (key, nonce) = text.split_once(' ').ok_or("hello: wants a key and a nonce")?;
             if !is_id(key) || nonce.is_empty() || nonce.len() > 64 || !is_hex(nonce) {
                 return Err("hello: a bad key or nonce".to_string());
@@ -351,9 +504,9 @@ fn handle(conn: &str, frame: &[u8]) -> Result<(), String> {
         }
         "auth" => {
             let sig = core::str::from_utf8(rest).ok().and_then(unhex).filter(|b| b.len() == 64).ok_or("auth: not a signature")?;
-            let (key, nonce, initiator) = SYNCER.with(|sy| {
+            let (key, nonce) = SYNCER.with(|sy| {
                 let c = sy.conns.get(conn);
-                (c.and_then(|c| c.key.clone()), c.map(|c| c.nonce.clone()).unwrap_or_default(), c.map_or(false, |c| c.initiator))
+                (c.and_then(|c| c.key.clone()), c.map(|c| c.nonce.clone()).unwrap_or_default())
             });
             let key = key.ok_or("auth before hello")?;
             let ok = unhex(&key)
@@ -366,54 +519,82 @@ fn handle(conn: &str, frame: &[u8]) -> Result<(), String> {
             if !ok {
                 return Err("auth: a signature that doesn't verify".to_string());
             }
-            let trusted = SYNCER.with(|sy| key == sy.key || sy.trusted.contains(&key));
-            if !trusted {
-                return Err(format!("{}: not a key this node syncs with", &key[..8]));
+            if !SYNCER.with(|sy| sy.knows(&key)) {
+                return Err(format!("{}: no machine syncs with this key", &key[..8]));
             }
             SYNCER.with_mut(|sy| {
                 if let Some(c) = sy.conns.get_mut(conn) {
                     c.verified = true;
                 }
             });
-            log(format!("ntwk-syncer: syncing with {} ({})", &key[..8], conn));
-            if initiator {
-                let (sum, count) = SYNCER.with(|sy| fingerprint(&sy.ids, ""));
-                send(conn, format!("range - {} {}", sum, count).as_bytes());
-            }
+            log(format!("ntwk-syncer: connected to {} ({})", &key[..8], conn));
+            refresh(conn);
             Ok(())
         }
         _ if !verified => Err(format!("{} before the handshake", word)),
+        "subscribe" => {
+            let text = text_of(rest, "subscribe")?;
+            let sms: Vec<String> = text.split(' ').filter(|sm| is_id(sm)).take(4096).map(|sm| sm.to_string()).collect();
+            let take_up = SYNCER.with_mut(|sy| {
+                let key = sy.conns.get(conn).and_then(|c| c.key.clone()).unwrap_or_default();
+                // my own node, syncing everything: its machines are mine to sync too
+                let take_up = key == sy.key && sy.everything;
+                if take_up {
+                    for sm in &sms {
+                        sy.index.entry(sm.clone()).or_default();
+                    }
+                }
+                if let Some(c) = sy.conns.get_mut(conn) {
+                    c.theirs.extend(sms.iter().cloned());
+                }
+                take_up
+            });
+            if take_up {
+                // a machine new to this side is now on offer to every node of mine
+                refresh_all();
+            } else {
+                refresh(conn);
+            }
+            Ok(())
+        }
         "range" => {
-            let text = core::str::from_utf8(rest).map_err(|_| "range: not text")?;
+            let text = text_of(rest, "range")?;
             let f: Vec<&str> = text.split(' ').collect();
-            let [prefix, sum, count] = f.as_slice() else { return Err("range: wants a prefix, a sum and a count".to_string()) };
+            let [sm, prefix, sum, count] = f.as_slice() else { return Err("range: wants a machine, a prefix, a sum and a count".to_string()) };
             let prefix = if *prefix == "-" { "" } else { prefix };
             if prefix.len() > 64 || !is_hex(prefix) {
                 return Err("range: a bad prefix".to_string());
             }
-            let (mine, mine_count) = SYNCER.with(|sy| fingerprint(&sy.ids, prefix));
+            if !SYNCER.with(|sy| sy.conns.get(conn).map_or(false, |c| c.active(sm))) {
+                return Err(format!("range: {} isn't synced here", &sm[..8.min(sm.len())]));
+            }
+            let (mine, mine_count) = SYNCER.with(|sy| fingerprint(sy, sm, prefix));
             if mine == *sum && mine_count.to_string() == *count {
                 return Ok(());
             }
             if mine_count <= LIST_AT || prefix.len() == 64 {
-                let ids = SYNCER.with(|sy| under(&sy.ids, prefix));
-                send(conn, format!("have {} {}", wire_prefix(prefix), ids.join(" ")).trim_end().as_bytes());
+                let ids = SYNCER.with(|sy| under(sy, sm, prefix));
+                send(conn, format!("have {} {} {}", sm, wire_prefix(prefix), ids.join(" ")).trim_end().as_bytes());
             } else {
                 for d in "0123456789abcdef".chars() {
                     let sub = format!("{}{}", prefix, d);
-                    let (sum, count) = SYNCER.with(|sy| fingerprint(&sy.ids, &sub));
-                    send(conn, format!("range {} {} {}", sub, sum, count).as_bytes());
+                    let (sum, count) = SYNCER.with(|sy| fingerprint(sy, sm, &sub));
+                    send(conn, format!("range {} {} {} {}", sm, sub, sum, count).as_bytes());
                 }
             }
             Ok(())
         }
         "have" => {
-            let text = core::str::from_utf8(rest).map_err(|_| "have: not text")?;
+            let text = text_of(rest, "have")?;
             let mut f = text.split(' ');
+            let sm = f.next().unwrap_or("").to_string();
             let prefix = f.next().unwrap_or("-");
             let prefix = if prefix == "-" { "" } else { prefix };
+            if !SYNCER.with(|sy| sy.conns.get(conn).map_or(false, |c| c.active(&sm))) {
+                return Err("have: a machine that isn't synced here".to_string());
+            }
             let theirs: BTreeSet<String> = f.filter(|i| is_id(i) && i.starts_with(prefix)).map(|i| i.to_string()).collect();
-            let mine: BTreeSet<String> = SYNCER.with(|sy| under(&sy.ids, prefix).into_iter().collect());
+            let mine: BTreeSet<String> = SYNCER.with(|sy| under(sy, &sm, prefix).into_iter().collect());
             let they_lack: Vec<String> = mine.difference(&theirs).cloned().collect();
             let i_lack: Vec<String> = theirs.difference(&mine).cloned().collect();
             send_events(conn, &events(&they_lack)?);
@@ -423,14 +604,28 @@ fn handle(conn: &str, frame: &[u8]) -> Result<(), String> {
             Ok(())
         }
         "want" => {
-            let text = core::str::from_utf8(rest).map_err(|_| "want: not text")?;
-            let ids: Vec<String> = text.split(' ').filter(|i| is_id(i)).take(1024).map(|i| i.to_string()).collect();
+            let text = text_of(rest, "want")?;
+            // only events of a machine synced on this connection
+            let ids: Vec<String> = SYNCER.with(|sy| {
+                let c = sy.conns.get(conn);
+                text.split(' ')
+                    .filter(|i| is_id(i))
+                    .filter(|i| sy.machine_of.get(*i).map_or(false, |sm| c.map_or(false, |c| c.active(sm))))
+                    .take(1024)
+                    .map(|i| i.to_string())
+                    .collect()
+            });
             send_events(conn, &events(&ids)?);
             Ok(())
         }
         "event" => {
             if rest.len() < 64 {
                 return Err("event: too short".to_string());
+            }
+            let Some(sm) = machine_of_text(&rest[64..]) else { return Err("event: no state machine in it".to_string()) };
+            if !SYNCER.with(|sy| sy.conns.get(conn).map_or(false, |c| c.active(&sm))) {
+                log(format!("ntwk-syncer: {} sent an event of {}, which isn't synced with it", conn, &sm[..8]));
+                return Ok(());
             }
             let event = Value::Record {
                 type_name: "signed-event".to_string(),
@@ -455,21 +650,18 @@ fn handle(conn: &str, frame: &[u8]) -> Result<(), String> {
 fn connect_all() {
     let todo: Vec<String> = SYNCER.with(|sy| sy.peers.iter().filter(|p| p.conn.is_none()).map(|p| p.address.clone()).collect());
     for address in todo {
-        match tcp_connect(address.clone()) {
-            Ok(conn) => {
-                SYNCER.with_mut(|sy| {
-                    if let Some(p) = sy.peers.iter_mut().find(|p| p.address == address) {
-                        p.conn = Some(conn.clone());
-                    }
-                });
-                open(&conn, true);
-                if let Err(e) = tcp_set_active(conn.clone(), "active".to_string()) {
-                    hang_up(&conn, &e);
+        if let Ok(conn) = tcp_connect(address.clone()) {
+            SYNCER.with_mut(|sy| {
+                if let Some(p) = sy.peers.iter_mut().find(|p| p.address == address) {
+                    p.conn = Some(conn.clone());
                 }
+            });
+            open(&conn, true);
+            if let Err(e) = tcp_set_active(conn.clone(), "active".to_string()) {
+                hang_up(&conn, &e);
             }
-            // not up: the next tick tries again
-            Err(_) => {}
         }
+        // not up: the next tick tries again
     }
 }
 
@@ -491,8 +683,10 @@ fn setup(node_id: String, listen: String) -> Value {
         SYNCER.set(Syncer {
             node: node_id,
             key: key.clone(),
-            ids: BTreeSet::new(),
-            trusted: BTreeSet::new(),
+            index: BTreeMap::new(),
+            machine_of: BTreeMap::new(),
+            rules: BTreeMap::new(),
+            everything: false,
             peers: Vec::new(),
             conns: BTreeMap::new(),
             came_from: BTreeMap::new(),
@@ -507,6 +701,26 @@ fn setup(node_id: String, listen: String) -> Value {
         Ok(Value::String(key))
     })();
     answer(r, ValueType::String)
+}
+
+#[export(name = "ntwk:sync/syncer.sync")]
+fn sync(sm: String, keys: Vec<String>) -> Value {
+    if !is_id(&sm) || !keys.iter().all(|k| is_id(k)) {
+        return unit_answer(Err("sync: wants a 64-hex machine and 64-hex keys".to_string()));
+    }
+    SYNCER.with_mut(|sy| {
+        sy.rules.entry(sm.clone()).or_insert_with(|| Rule { keys: BTreeSet::new() }).keys.extend(keys);
+        sy.index.entry(sm).or_default();
+    });
+    refresh_all();
+    unit_ok()
+}
+
+#[export(name = "ntwk:sync/syncer.everything")]
+fn everything(on: bool) -> Value {
+    SYNCER.with_mut(|sy| sy.everything = on);
+    refresh_all();
+    unit_ok()
 }
 
 #[export(name = "ntwk:sync/syncer.add-peer")]
@@ -524,15 +738,6 @@ fn add_peer(address: String) -> Value {
     unit_ok()
 }
 
-#[export(name = "ntwk:sync/syncer.trust")]
-fn trust(key: String) -> Value {
-    if !is_id(&key) {
-        return unit_answer(Err("trust: wants a 64-hex key".to_string()));
-    }
-    SYNCER.with_mut(|sy| sy.trusted.insert(key));
-    unit_ok()
-}
-
 #[export(name = "ntwk:sync/syncer.tick")]
 fn tick() -> Value {
     connect_all();
@@ -542,17 +747,35 @@ fn tick() -> Value {
 #[export(name = "ntwk:sync/syncer.status")]
 fn status() -> Value {
     let text = SYNCER.with(|sy| {
-        let mut out = format!("key {}\nevents {}\n", sy.key, sy.ids.len());
+        let mut out = format!("key {}\n", sy.key);
+        out.push_str(&format!("everything with my own nodes: {}\n", if sy.everything { "yes" } else { "no" }));
+        for (sm, ids) in &sy.index {
+            let with = match sy.rules.get(sm) {
+                Some(r) if !r.keys.is_empty() => format!(", also with {}", r.keys.iter().map(|k| &k[..8]).collect::<Vec<_>>().join(" ")),
+                _ => String::new(),
+            };
+            out.push_str(&format!("machine {} {} events{}\n", &sm[..16], ids.len(), with));
+        }
         for p in &sy.peers {
             let state = match p.conn.as_ref().and_then(|c| sy.conns.get(c)) {
-                Some(c) if c.verified => format!("syncing with {}", c.key.as_deref().map(|k| &k[..8]).unwrap_or("?")),
+                Some(c) if c.verified => {
+                    let active = c.ours.iter().filter(|sm| c.theirs.contains(*sm)).count();
+                    format!("{} syncing {} machines", c.key.as_deref().map(|k| &k[..8]).unwrap_or("?"), active)
+                }
                 Some(_) => "connecting".to_string(),
                 None => "not connected".to_string(),
             };
             out.push_str(&format!("peer {} {}\n", p.address, state));
         }
-        let incoming = sy.conns.iter().filter(|(id, c)| !c.initiator && !sy.peers.iter().any(|p| p.conn.as_ref() == Some(id))).count();
-        out.push_str(&format!("incoming {}\n", incoming));
+        let incoming: Vec<String> = sy
+            .conns
+            .iter()
+            .filter(|(id, c)| c.verified && !sy.peers.iter().any(|p| p.conn.as_ref() == Some(id)))
+            .map(|(_, c)| format!("{} syncing {} machines", c.key.as_deref().map(|k| &k[..8]).unwrap_or("?"), c.ours.iter().filter(|sm| c.theirs.contains(*sm)).count()))
+            .collect();
+        for i in incoming {
+            out.push_str(&format!("incoming {}\n", i));
+        }
         out
     });
     answer(Ok(Value::String(text)), ValueType::String)
@@ -605,27 +828,66 @@ fn on_close(conn: String, _reason: String) -> Value {
     unit_ok()
 }
 
-/// The node stored events: index them, and push them to every peer but the one each came from
+/// The node stored events: index them, and push each to every peer its machine is active with,
+/// but the one it came from
 #[export(name = "theater:simple/message-server-client.handle-send")]
 fn handle_send(message: Vec<u8>) -> Value {
     let text = String::from_utf8_lossy(&message);
-    let ids: Vec<String> = text.lines().skip(1).filter_map(|l| l.split(' ').nth(1)).filter(|i| is_id(i)).map(|i| i.to_string()).collect();
-    let fresh: Vec<String> = SYNCER.with_mut(|sy| ids.into_iter().filter(|i| sy.ids.insert(i.clone())).collect());
-    let targets: Vec<String> = SYNCER.with(|sy| sy.conns.iter().filter(|(_, c)| c.verified).map(|(id, _)| id.clone()).collect());
-    if fresh.is_empty() || targets.is_empty() {
+    // `<pos> <id> <sm|-> <author> <parents>`
+    let stored: Vec<(String, String)> = text
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(' ').collect();
+            let (id, sm) = (*f.get(1)?, *f.get(2)?);
+            is_id(id).then(|| (id.to_string(), if sm == "-" { id.to_string() } else { sm.to_string() }))
+        })
+        .collect();
+    let (fresh, new_machine) = SYNCER.with_mut(|sy| {
+        let mut new_machine = false;
+        let mut fresh = Vec::new();
+        for (id, sm) in stored {
+            if !sy.index.contains_key(&sm) {
+                new_machine = true;
+            }
+            if sy.index.entry(sm.clone()).or_default().insert(id.clone()) {
+                sy.machine_of.insert(id.clone(), sm.clone());
+                fresh.push((id, sm));
+            }
+        }
+        (fresh, new_machine)
+    });
+    if new_machine {
+        refresh_all();
+    }
+    let targets: Vec<(String, BTreeSet<String>)> = SYNCER.with(|sy| {
+        sy.conns
+            .iter()
+            .filter(|(_, c)| c.verified)
+            .map(|(id, c)| (id.clone(), c.ours.iter().filter(|sm| c.theirs.contains(*sm)).cloned().collect()))
+            .collect()
+    });
+    if fresh.is_empty() || targets.iter().all(|(_, active)| active.is_empty()) {
         return unit_ok();
     }
-    let files = match events(&fresh) {
+    let ids: Vec<String> = fresh.iter().map(|(id, _)| id.clone()).collect();
+    let files = match events(&ids) {
         Ok(f) => f,
         Err(e) => return unit_answer(Err(e)),
     };
-    for conn in targets {
-        let to_send: Vec<(String, Vec<u8>)> =
-            SYNCER.with(|sy| files.iter().filter(|(id, _)| sy.came_from.get(id) != Some(&conn)).cloned().collect());
+    let machine: BTreeMap<String, String> = fresh.into_iter().collect();
+    for (conn, active) in targets {
+        let to_send: Vec<(String, Vec<u8>)> = SYNCER.with(|sy| {
+            files
+                .iter()
+                .filter(|(id, _)| machine.get(id).map_or(false, |sm| active.contains(sm)) && sy.came_from.get(id) != Some(&conn))
+                .cloned()
+                .collect()
+        });
         send_events(&conn, &to_send);
     }
     SYNCER.with_mut(|sy| {
-        for id in &fresh {
+        for id in machine.keys() {
             sy.came_from.remove(id);
         }
     });

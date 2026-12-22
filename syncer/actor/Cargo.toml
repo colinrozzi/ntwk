@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 packr-guest = "0.24"
 theater-guest = { path = "../../../theater/crates/theater-guest" }
 ed25519-dalek = { version = "2", default-features = false }
+sha2 = { version = "0.10", default-features = false }
 
 [profile.release]
 opt-level = "s"

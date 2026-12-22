@@ -18,12 +18,17 @@ struct Peer {
     _home: tempfile::TempDir,
 }
 
-/// A host with a node and a syncer, its keys in `keys`
+/// A host with a node and a syncer that syncs everything with my own nodes, its keys in `keys`
 async fn peer(keys: &std::path::Path) -> Peer {
+    peer_with(keys, true).await
+}
+
+/// A host with a node and a syncer, its keys in `keys`
+async fn peer_with(keys: &std::path::Path, everything: bool) -> Peer {
     let home = tempfile::tempdir().unwrap();
     let listen = ntwk_syncer::free_address().unwrap();
     let host = ntwk_host::Builder::with_keys(home.path(), keys).handler(ntwk_syncer::tcp_template(vec![listen.clone()])).start().await.unwrap();
-    let opts = Options { listen: listen.clone(), peers_dir: None, peers: Vec::new(), trust: Vec::new() };
+    let opts = Options { listen: listen.clone(), peers_dir: None, peers: Vec::new(), everything, sync: Vec::new() };
     let syncer = ntwk_syncer::start(&host, opts).await.unwrap();
     Peer { host, syncer, listen, _home: home }
 }
@@ -155,21 +160,57 @@ async fn an_event_crosses_a_node_in_between() {
     until_all_hold(&[&a, &b, &c], 2).await;
 }
 
-/// A node with another key syncs nothing until it's trusted, and then everything
+/// Someone else's node: it syncs nothing with mine until we both name a machine to sync with each
+/// other's key, and then only that machine, live too
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stranger_gets_nothing_until_trusted() {
+async fn another_key_syncs_only_the_machine_shared_with_it() {
     let (mine, theirs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (a, stranger) = (peer(mine.path()).await, peer(theirs.path()).await);
-    assert_ne!(a.syncer.key(), stranger.syncer.key());
+    let (a, other) = (peer(mine.path()).await, peer(theirs.path()).await);
+    assert_ne!(a.syncer.key(), other.syncer.key());
     let k = SigningKey::from_bytes(&[3; 32]);
-    a.admit(&event(&k, None, "kind chat\nname private\n")).await;
+    let shared = event(&k, None, "kind chat\nname shared\n");
+    let private = event(&k, None, "kind chat\nname private\n");
+    a.admit(&shared).await;
+    a.admit(&event(&k, Some(&shared.0), "in shared")).await;
+    a.admit(&private).await;
+    a.admit(&event(&k, Some(&private.0), "in private")).await;
 
-    stranger.syncer.add_peer(&a.listen).await.unwrap();
+    other.syncer.add_peer(&a.listen).await.unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(stranger.head().await, 0, "an untrusted node gets nothing");
+    assert_eq!(other.head().await, 0, "a key no rule names gets nothing");
 
-    a.syncer.trust(stranger.syncer.key()).await.unwrap();
-    stranger.syncer.trust(a.syncer.key()).await.unwrap();
-    // the stranger's syncer reconnects on its next tick
-    until_all_hold(&[&a, &stranger], 1).await;
+    a.syncer.sync(&shared.0, &[other.syncer.key().to_string()]).await.unwrap();
+    other.syncer.sync(&shared.0, &[a.syncer.key().to_string()]).await.unwrap();
+    // the other node reconnects on its next tick, and takes the shared machine only
+    until_all_hold(&[&other], 2).await;
+    assert_eq!(other.has(&[shared.0.clone(), private.0.clone()]).await, vec![true, false]);
+
+    // live: the shared machine's new events reach it, the private one's don't
+    a.admit(&event(&k, Some(&private.0), "still private")).await;
+    let live = event(&k, Some(&shared.0), "live in shared");
+    a.admit(&live).await;
+    until_all_hold(&[&other], 3).await;
+    assert_eq!(other.has(&[live.0.clone()]).await, vec![true]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(other.head().await, 3);
+}
+
+/// My own nodes, not syncing everything: only the machine both name
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn my_nodes_can_sync_just_one_machine() {
+    let keys = tempfile::tempdir().unwrap();
+    let (a, b) = (peer_with(keys.path(), false).await, peer_with(keys.path(), false).await);
+    let k = SigningKey::from_bytes(&[4; 32]);
+    let (x, y) = (event(&k, None, "kind chat\nname x\n"), event(&k, None, "kind chat\nname y\n"));
+    a.admit(&x).await;
+    a.admit(&y).await;
+    a.syncer.add_peer(&b.listen).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(b.head().await, 0, "nothing named, nothing synced");
+
+    // b joins x: it has none of x's events yet
+    a.syncer.sync(&x.0, &[]).await.unwrap();
+    b.syncer.sync(&x.0, &[]).await.unwrap();
+    until_all_hold(&[&b], 1).await;
+    assert_eq!(b.has(&[x.0.clone(), y.0.clone()]).await, vec![true, false]);
 }

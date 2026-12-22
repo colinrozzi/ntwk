@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use ntwk_host::theater::actor::ActorHandle;
 use ntwk_host::theater::config::actor_manifest::HandlerConfig;
-use ntwk_host::theater::pack_bridge::Value;
+use ntwk_host::theater::pack_bridge::{Value, ValueType};
 use ntwk_host::Host;
 use serde::Serialize;
 use theater_handler_tcp::{TcpHandler, TcpHandlerConfig};
@@ -56,14 +56,16 @@ pub struct Options {
     pub peers_dir: Option<PathBuf>,
     /// peers to stay connected to, besides those
     pub peers: Vec<String>,
-    /// keys whose nodes may sync with this one, besides this syncer's own
-    pub trust: Vec<String>,
+    /// sync every state machine with my own nodes (those holding this syncer's key)
+    pub everything: bool,
+    /// state machines to sync, each with the keys whose nodes it syncs with (besides mine)
+    pub sync: Vec<(String, Vec<String>)>,
 }
 
 impl Options {
-    /// Listen here, and sync with every node of mine on this machine
+    /// Listen here, and sync everything with every node of mine on this machine
     pub fn local(listen: String) -> Self {
-        Options { listen, peers_dir: Some(default_peers_dir()), peers: Vec::new(), trust: Vec::new() }
+        Options { listen, peers_dir: Some(default_peers_dir()), peers: Vec::new(), everything: true, sync: Vec::new() }
     }
 }
 
@@ -105,8 +107,9 @@ pub async fn start(host: &Host, opts: Options) -> Result<Syncer, String> {
         Value::String(k) => k,
         other => return Err(format!("syncer setup: {other:?}")),
     };
-    for k in &opts.trust {
-        call(&handle, "trust", vec![Value::String(k.clone())]).await?;
+    call(&handle, "everything", vec![Value::Bool(opts.everything)]).await?;
+    for (sm, keys) in &opts.sync {
+        call(&handle, "sync", vec![Value::String(sm.clone()), strings(keys)]).await?;
     }
     for p in &opts.peers {
         call(&handle, "add-peer", vec![Value::String(p.clone())]).await?;
@@ -142,6 +145,10 @@ fn listed_peers(dir: &std::path::Path) -> Vec<String> {
     entries.filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok()).map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect()
 }
 
+fn strings(v: &[String]) -> Value {
+    Value::List { elem_type: ValueType::String, items: v.iter().map(|s| Value::String(s.clone())).collect() }
+}
+
 async fn call(h: &ActorHandle, f: &str, args: Vec<Value>) -> Result<Value, String> {
     ntwk_host::call(h, &format!("ntwk:sync/syncer.{f}"), args).await
 }
@@ -156,8 +163,14 @@ impl Syncer {
         call(&self.handle, "add-peer", vec![Value::String(address.to_string())]).await.map(|_| ())
     }
 
-    pub async fn trust(&self, key: &str) -> Result<(), String> {
-        call(&self.handle, "trust", vec![Value::String(key.to_string())]).await.map(|_| ())
+    /// Sync a state machine with the nodes of these keys (and with my own)
+    pub async fn sync(&self, sm: &str, keys: &[String]) -> Result<(), String> {
+        call(&self.handle, "sync", vec![Value::String(sm.to_string()), strings(keys)]).await.map(|_| ())
+    }
+
+    /// Sync every state machine with my own nodes, or stop
+    pub async fn everything(&self, on: bool) -> Result<(), String> {
+        call(&self.handle, "everything", vec![Value::Bool(on)]).await.map(|_| ())
     }
 
     /// A line per peer
