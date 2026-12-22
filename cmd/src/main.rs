@@ -17,26 +17,17 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use ntwk_host::theater::actor::ActorHandle;
+use ntwk_host::theater::config::actor_manifest::HandlerConfig;
+use ntwk_host::theater::id::TheaterId;
+use ntwk_host::theater::messages::ActorMessage;
+use ntwk_host::theater::pack_bridge::{Value, ValueType};
+use ntwk_host::MessageRouter;
 use serde::Serialize;
-use theater::actor::ActorHandle;
-use theater::config::actor_manifest::{FileSystemHandlerConfig, HandlerConfig, ManifestConfig};
-use theater::config::inheritance::HandlerPermissionPolicy;
-use theater::handler::HandlerRegistry;
-use theater::id::TheaterId;
-use theater::messages::{default_init_state, ActorMessage, TheaterCommand};
-use theater::pack_bridge::{Value, ValueType};
-use theater::utils::ResourceCache;
-use theater_handler_filesystem::FileSystemHandler;
-use theater_handler_keys::{KeysHandler, KeysHandlerConfig};
-use theater_handler_message_server::{MessageRouter, MessageServerHandler};
-use theater_handler_random::{RandomHandler, RandomHandlerConfig};
-use theater_handler_rpc::RpcHandler;
-use theater_handler_self::{SelfHandler, SelfHostConfig};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
-const NODE_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../node/target/wasm32-unknown-unknown/release/ntwk_node.wasm"));
 const CLI_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../cli/target/wasm32-unknown-unknown/release/ntwk_cli.wasm"));
 
 fn home() -> PathBuf {
@@ -116,64 +107,33 @@ struct App {
 }
 
 async fn up(home: &Path) -> Result<(), String> {
-    for d in ["node", "cli", "keys"] {
-        std::fs::create_dir_all(home.join(d)).map_err(|e| format!("{}: {e}", home.join(d).display()))?;
-    }
     let sock_path = home.join("sock");
     if UnixStream::connect(&sock_path).await.is_ok() {
         return Err(format!("ntwk is already up in {}", home.display()));
     }
     let _ = std::fs::remove_file(&sock_path);
-
-    let router = MessageRouter::new();
-    let (tx, rx) = mpsc::unbounded_channel::<TheaterCommand>();
-    let mut registry = HandlerRegistry::new();
-    registry.register(SelfHandler::new(SelfHostConfig {}, tx.clone(), None));
-    registry.register(FileSystemHandler::new(
-        FileSystemHandlerConfig { path: Some(home.to_path_buf()), new_dir: None, allowed_commands: None },
-        None,
-    ));
-    registry.register(MessageServerHandler::new(None, router.clone()));
-    registry.register(RpcHandler::new(tx.clone()));
-    registry.register(KeysHandler::new(KeysHandlerConfig { dir: Some(home.join("keys")) }));
-    registry.register(RandomHandler::new(RandomHandlerConfig::default()));
-    let tx_rt = tx.clone();
-    tokio::spawn(async move {
-        match theater::theater_runtime::TheaterRuntime::new(tx_rt, rx, registry, Arc::new(ResourceCache::new()), theater_native::TokioSpawn).await {
-            Ok(mut rt) => {
-                let _ = rt.run().await;
-            }
-            Err(e) => eprintln!("ntwk: the runtime didn't start: {e}"),
-        }
-    });
-
-    let fs = |dir: &str| HandlerConfig::new("filesystem", FileSystemHandlerConfig { path: Some(home.join(dir)), new_dir: None, allowed_commands: None });
-    let (node_id, _node) = spawn(
-        &tx,
-        "ntwk-node",
-        NODE_WASM,
-        vec![HandlerConfig::unit("self"), fs("node"), HandlerConfig::unit("message-server")],
-    )
-    .await?;
-    let (_, cli) = spawn(
-        &tx,
-        "ntwk-cli",
-        CLI_WASM,
-        vec![
-            HandlerConfig::unit("self"),
-            fs("cli"),
-            HandlerConfig::unit("rpc"),
-            HandlerConfig::new("keys", KeyGrant { keys: vec!["ntwk-*".to_string()] }),
-            HandlerConfig::unit("random"),
-        ],
-    )
-    .await?;
-    call(&cli, "setup", vec![Value::String(node_id.to_string())]).await?;
+    let host = ntwk_host::Builder::new(home).start().await?;
+    let (_, cli) = host
+        .spawn(
+            "ntwk-cli",
+            CLI_WASM,
+            vec![
+                HandlerConfig::unit("self"),
+                host.fs("cli"),
+                HandlerConfig::unit("rpc"),
+                HandlerConfig::new("keys", KeyGrant { keys: vec!["ntwk-*".to_string()] }),
+                HandlerConfig::unit("random"),
+            ],
+        )
+        .await?;
+    call(&cli, "setup", vec![Value::String(host.node().to_string())]).await?;
+    let router = host.router().clone();
 
     let listener = UnixListener::bind(&sock_path).map_err(|e| format!("{}: {e}", sock_path.display()))?;
     println!("ntwk is up in {}", home.display());
     println!("in another terminal: ntwk help");
     let app = Arc::new(App { cli, router });
+    let _host = host;
     loop {
         tokio::select! {
             conn = listener.accept() => {
@@ -194,50 +154,9 @@ async fn up(home: &Path) -> Result<(), String> {
     }
 }
 
-async fn spawn(tx: &mpsc::UnboundedSender<TheaterCommand>, name: &str, wasm: &[u8], handlers: Vec<HandlerConfig>) -> Result<(TheaterId, ActorHandle), String> {
-    let manifest = ManifestConfig {
-        name: name.to_string(),
-        version: "0.1.0".to_string(),
-        package: format!("{name}.wasm"),
-        description: None,
-        long_description: None,
-        initial_state: None,
-        static_package: false,
-        permission_policy: HandlerPermissionPolicy::default(),
-        handlers,
-    };
-    let (s_tx, s_rx) = oneshot::channel();
-    tx.send(TheaterCommand::SetupActor {
-        wasm_bytes: wasm.to_vec(),
-        name: Some(name.to_string()),
-        manifest: Some(manifest),
-        init_state: default_init_state(),
-        response_tx: s_tx,
-        subscription_tx: None,
-        parent_id: None,
-    })
-    .map_err(|e| e.to_string())?;
-    let id = s_rx.await.map_err(|e| e.to_string())?.map_err(|e| format!("{name}: {e:?}"))?;
-    let (h_tx, h_rx) = oneshot::channel();
-    tx.send(TheaterCommand::GetActorHandle { actor_id: id, response_tx: h_tx }).map_err(|e| e.to_string())?;
-    let handle = h_rx.await.map_err(|e| e.to_string())?.ok_or(format!("{name}: no handle"))?;
-    handle
-        .call_function("theater:simple/actor.init".to_string(), Value::Tuple(vec![]))
-        .await
-        .map_err(|e| format!("{name} didn't start: {e:?}"))?;
-    Ok((id, handle))
-}
-
 /// Call one of the cli app's exports; its err arrives as an error's text
 async fn call(cli: &ActorHandle, f: &str, args: Vec<Value>) -> Result<Value, String> {
-    cli.call_function(format!("ntwk:cli/cli.{f}"), Value::Tuple(args)).await.map_err(|e| {
-        let m = format!("{e:?}");
-        // Returned("…") → …
-        match (m.find("(\""), m.rfind("\")")) {
-            (Some(a), Some(b)) if b > a => m[a + 2..b].replace("\\n", "\n").replace("\\\"", "\""),
-            _ => m,
-        }
-    })
+    ntwk_host::call(cli, &format!("ntwk:cli/cli.{f}"), args).await
 }
 
 fn text(v: Value) -> String {

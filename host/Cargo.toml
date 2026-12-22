@@ -1,0 +1,21 @@
+[package]
+name = "ntwk-host"
+version = "0.1.0"
+edition = "2021"
+description = "Run a Theater runtime with an ntwk node in it, for ntwk up and for any app's own host"
+
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+theater = { path = "../../theater/crates/theater" }
+theater-native = { path = "../../theater/crates/theater-native" }
+theater-handler-self = { path = "../../theater/crates/theater-handler-self" }
+theater-handler-filesystem = { path = "../../theater/crates/theater-handler-filesystem" }
+theater-handler-message-server = { path = "../../theater/crates/theater-handler-message-server" }
+theater-handler-rpc = { path = "../../theater/crates/theater-handler-rpc" }
+theater-handler-keys = { path = "../../theater/crates/theater-handler-keys" }
+theater-handler-random = { path = "../../theater/crates/theater-handler-random" }
+tokio = { version = "1", features = ["full"] }

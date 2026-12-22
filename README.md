@@ -27,10 +27,14 @@ ntwk follows lobby              # what it holds, then each new post as it lands
 ntwk help
 ```
 
-Only actors talk to the node. `ntwk up` hosts a Theater runtime with two: the node, and the cli
-app, which signs with a key the keys handler holds and calls the node's exports. Every other
-command hands its words to the cli app through `up`'s socket. Everything lives in `$NTWK_HOME`,
-or `~/.local/share/ntwk`.
+Only actors in the node's runtime can call it, so wherever apps run, a node runs beside them, and
+nodes reach each other by syncing (not yet built). `ntwk` is a node with a terminal attached: for
+starting one, syncing it with others, and looking inside, not the way apps run. `ntwk up` hosts a
+runtime (ntwk-host) with the node and the cli actor, which signs with a key the keys handler holds;
+every other command hands its words to the cli actor through `up`'s socket. Everything lives in
+`$NTWK_HOME`, or `~/.local/share/ntwk`.
+
+Apps live in their own repos and bring their own node through ntwk-host: ntwk-chat is the first.
 
 ## Layout
 
@@ -38,8 +42,9 @@ or `~/.local/share/ntwk`.
 docs/CORE.md        the design draft: the core, a chat worked through, sync, open questions
 pact/               the node's interface: ntwk-types, ntwk-node
 node/               the node, a Rust actor, and host/ tests that run it on a real runtime
-cli/                the first app: chats as events (new, post, read, follow)
-cmd/                the ntwk binary: `up` hosts both, every other command is a client of it
+host/               ntwk-host: a Theater runtime with a node in it, for ntwk up and for any app's host
+cli/                the actor behind the ntwk command (new, post, read, follow)
+cmd/                the ntwk binary: `up` runs a node and the cli actor, every other command is a client of it
 tools/recon-sim.py  a simulation of the default syncer's set reconciliation (docs/CORE.md 5.4)
 ```
 
