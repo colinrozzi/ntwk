@@ -71,6 +71,9 @@ ntwk read <chat>             what a chat holds
 ntwk follows <chat>          what a chat holds, then each new post as it lands
 ntwk join <name> <chat id>   name a chat someone gave you
 ntwk chats                   your chats
+ntwk sync                    this node's syncer: its key, and its peers
+ntwk peer <host:port>        sync with a node elsewhere (it must trust this one's key too)
+ntwk trust <key>             let a node with that key sync with this one
 ";
 
 static NODE: StateCell<String> = StateCell::new();
@@ -218,7 +221,8 @@ fn all_ids(sm: &str) -> Result<Vec<String>, String> {
 fn me() -> Result<String, String> {
     match key_public(KEY.to_string()) {
         Ok(k) => Ok(k),
-        Err(_) => key_new(KEY.to_string()).map_err(|e| format!("making your key: {}", e)),
+        // another app sharing the key folder may make it first
+        Err(_) => key_new(KEY.to_string()).or_else(|_| key_public(KEY.to_string())).map_err(|e| format!("making your key: {}", e)),
     }
 }
 

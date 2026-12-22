@@ -1,0 +1,179 @@
+//! ntwk's default syncer, and starting it beside a host's node.
+//!
+//! A host that wants its node kept in step with others registers [`tcp_template`] (with any other
+//! addresses its own actors listen on), starts, then calls [`start`]. The syncer (actor/) does the
+//! work; this side finds peers on this machine through a shared folder, and nudges the syncer to
+//! reconnect.
+//!
+//! ```ignore
+//! let listen = ntwk_syncer::free_address()?;
+//! let host = ntwk_host::Builder::new(home).handler(ntwk_syncer::tcp_template(vec![listen.clone()])).start().await?;
+//! let syncer = ntwk_syncer::start(&host, ntwk_syncer::Options::local(listen)).await?;
+//! ```
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use ntwk_host::theater::actor::ActorHandle;
+use ntwk_host::theater::config::actor_manifest::HandlerConfig;
+use ntwk_host::theater::pack_bridge::Value;
+use ntwk_host::Host;
+use serde::Serialize;
+use theater_handler_tcp::{TcpHandler, TcpHandlerConfig};
+
+/// The syncer, built from actor/
+pub const SYNCER_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/actor/target/wasm32-unknown-unknown/release/ntwk_syncer_actor.wasm"));
+
+/// How often the syncer looks for peers and reconnects
+const TICK: Duration = Duration::from_secs(2);
+
+/// The folder every node on this machine lists its syncer's address in: `$NTWK_PEERS`, or
+/// `~/.local/share/ntwk/peers`
+pub fn default_peers_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("NTWK_PEERS") {
+        return PathBuf::from(p);
+    }
+    let base = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    base.join(".local/share/ntwk/peers")
+}
+
+/// A free port on this machine's loopback, as host:port
+pub fn free_address() -> Result<String, String> {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    Ok(l.local_addr().map_err(|e| e.to_string())?.to_string())
+}
+
+/// The host's tcp handler: these listen addresses (the syncer's, and any of the host's own
+/// actors'), and connections anywhere. Each actor's own block narrows it
+pub fn tcp_template(listen: Vec<String>) -> TcpHandler {
+    TcpHandler::new(TcpHandlerConfig { allowed_listen: Some(listen), allowed_connect: None, ..Default::default() })
+}
+
+pub struct Options {
+    /// where the syncer listens
+    pub listen: String,
+    /// list this syncer there, and sync with every other one listed: none to skip
+    pub peers_dir: Option<PathBuf>,
+    /// peers to stay connected to, besides those
+    pub peers: Vec<String>,
+    /// keys whose nodes may sync with this one, besides this syncer's own
+    pub trust: Vec<String>,
+}
+
+impl Options {
+    /// Listen here, and sync with every node of mine on this machine
+    pub fn local(listen: String) -> Self {
+        Options { listen, peers_dir: Some(default_peers_dir()), peers: Vec::new(), trust: Vec::new() }
+    }
+}
+
+#[derive(Serialize)]
+struct Keys {
+    keys: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct Tcp {
+    allowed_listen: Vec<String>,
+}
+
+/// A running syncer. Dropping it takes it out of the peers folder
+pub struct Syncer {
+    handle: ActorHandle,
+    key: String,
+    listed: Option<PathBuf>,
+    ticker: tokio::task::JoinHandle<()>,
+}
+
+/// Spawn the syncer beside the host's node, and keep it connected
+pub async fn start(host: &Host, opts: Options) -> Result<Syncer, String> {
+    let (_, handle) = host
+        .spawn(
+            "ntwk-syncer",
+            SYNCER_WASM,
+            vec![
+                HandlerConfig::unit("self"),
+                HandlerConfig::unit("rpc"),
+                HandlerConfig::new("tcp", Tcp { allowed_listen: vec![opts.listen.clone()] }),
+                HandlerConfig::new("keys", Keys { keys: vec!["ntwk-node".to_string()] }),
+                HandlerConfig::unit("random"),
+                HandlerConfig::unit("message-server"),
+            ],
+        )
+        .await?;
+    let key = match call(&handle, "setup", vec![Value::String(host.node().to_string()), Value::String(opts.listen.clone())]).await? {
+        Value::String(k) => k,
+        other => return Err(format!("syncer setup: {other:?}")),
+    };
+    for k in &opts.trust {
+        call(&handle, "trust", vec![Value::String(k.clone())]).await?;
+    }
+    for p in &opts.peers {
+        call(&handle, "add-peer", vec![Value::String(p.clone())]).await?;
+    }
+    let listed = match &opts.peers_dir {
+        Some(dir) => {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let file = dir.join(opts.listen.replace(':', "_"));
+            std::fs::write(&file, &opts.listen).map_err(|e| format!("{}: {e}", file.display()))?;
+            Some(file)
+        }
+        None => None,
+    };
+    let (h, dir, me) = (handle.clone(), opts.peers_dir.clone(), opts.listen.clone());
+    let ticker = tokio::spawn(async move {
+        loop {
+            if let Some(dir) = &dir {
+                for address in listed_peers(dir) {
+                    if address != me {
+                        let _ = call(&h, "add-peer", vec![Value::String(address)]).await;
+                    }
+                }
+            }
+            let _ = call(&h, "tick", vec![]).await;
+            tokio::time::sleep(TICK).await;
+        }
+    });
+    Ok(Syncer { handle, key, listed, ticker })
+}
+
+fn listed_peers(dir: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries.filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok()).map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect()
+}
+
+async fn call(h: &ActorHandle, f: &str, args: Vec<Value>) -> Result<Value, String> {
+    ntwk_host::call(h, &format!("ntwk:sync/syncer.{f}"), args).await
+}
+
+impl Syncer {
+    /// The key this syncer proves itself with
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub async fn add_peer(&self, address: &str) -> Result<(), String> {
+        call(&self.handle, "add-peer", vec![Value::String(address.to_string())]).await.map(|_| ())
+    }
+
+    pub async fn trust(&self, key: &str) -> Result<(), String> {
+        call(&self.handle, "trust", vec![Value::String(key.to_string())]).await.map(|_| ())
+    }
+
+    /// A line per peer
+    pub async fn status(&self) -> Result<String, String> {
+        match call(&self.handle, "status", vec![]).await? {
+            Value::String(s) => Ok(s),
+            other => Err(format!("status: {other:?}")),
+        }
+    }
+}
+
+impl Drop for Syncer {
+    fn drop(&mut self) {
+        self.ticker.abort();
+        if let Some(f) = &self.listed {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}

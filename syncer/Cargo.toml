@@ -1,0 +1,21 @@
+[package]
+name = "ntwk-syncer"
+version = "0.1.0"
+edition = "2021"
+description = "ntwk's default syncer, and starting it beside a host's node"
+
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+ntwk-host = { path = "../host" }
+theater-handler-tcp = { path = "../../theater/crates/theater-handler-tcp" }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"
+ed25519-dalek = "2"
+sha2 = "0.10"

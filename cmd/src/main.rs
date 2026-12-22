@@ -104,6 +104,7 @@ struct KeyGrant {
 struct App {
     cli: ActorHandle,
     router: MessageRouter,
+    syncer: ntwk_syncer::Syncer,
 }
 
 async fn up(home: &Path) -> Result<(), String> {
@@ -112,7 +113,9 @@ async fn up(home: &Path) -> Result<(), String> {
         return Err(format!("ntwk is already up in {}", home.display()));
     }
     let _ = std::fs::remove_file(&sock_path);
-    let host = ntwk_host::Builder::new(home).start().await?;
+    let listen = std::env::var("NTWK_SYNC_LISTEN").or_else(|_| ntwk_syncer::free_address())?;
+    let host = ntwk_host::Builder::new(home).handler(ntwk_syncer::tcp_template(vec![listen.clone()])).start().await?;
+    let syncer = ntwk_syncer::start(&host, ntwk_syncer::Options::local(listen.clone())).await?;
     let (_, cli) = host
         .spawn(
             "ntwk-cli",
@@ -121,7 +124,7 @@ async fn up(home: &Path) -> Result<(), String> {
                 HandlerConfig::unit("self"),
                 host.fs("cli"),
                 HandlerConfig::unit("rpc"),
-                HandlerConfig::new("keys", KeyGrant { keys: vec!["ntwk-*".to_string()] }),
+                HandlerConfig::new("keys", KeyGrant { keys: vec!["ntwk-me".to_string()] }),
                 HandlerConfig::unit("random"),
             ],
         )
@@ -131,8 +134,9 @@ async fn up(home: &Path) -> Result<(), String> {
 
     let listener = UnixListener::bind(&sock_path).map_err(|e| format!("{}: {e}", sock_path.display()))?;
     println!("ntwk is up in {}", home.display());
+    println!("syncing on {listen}, with every node of yours on this machine");
     println!("in another terminal: ntwk help");
-    let app = Arc::new(App { cli, router });
+    let app = Arc::new(App { cli, router, syncer });
     let _host = host;
     loop {
         tokio::select! {
@@ -177,6 +181,21 @@ async fn serve(app: Arc<App>, stream: UnixStream) -> Result<(), String> {
         if cmd == "follows" {
             return follows(&app, name, reader, write).await;
         }
+    }
+    // syncing is the host's: the cli actor only ever talks to the node
+    let words: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
+    let synced = match words.as_slice() {
+        ["sync"] => Some(app.syncer.status().await),
+        ["peer", address] => Some(app.syncer.add_peer(address).await.map(|_| format!("syncing with {address} when it's up\n"))),
+        ["trust", key] => Some(app.syncer.trust(key).await.map(|_| format!("trusting {key}\n"))),
+        _ => None,
+    };
+    if let Some(r) = synced {
+        let reply = match r {
+            Ok(t) => format!("ok\n{t}"),
+            Err(e) => format!("err\n{e}\n"),
+        };
+        return write.write_all(reply.as_bytes()).await.map_err(|e| e.to_string());
     }
     let r = call(&app.cli, "run", vec![Value::List { elem_type: ValueType::String, items: args.into_iter().map(Value::String).collect() }]).await;
     let reply = match r {

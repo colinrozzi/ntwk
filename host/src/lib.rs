@@ -10,8 +10,9 @@
 //! host.call(&handle, "my:app/app.setup", vec![Value::String(host.node().to_string())]).await?;
 //! ```
 //!
-//! Under `home`: `node/` (the node's events and log) and `keys/` (the keys handler's keys). Each
-//! actor gets the filesystem it's granted under `home`, and nothing above it.
+//! Under `home`: `node/`, the node's events and log. Each actor gets the filesystem it's granted
+//! under `home`, and nothing above it. Keys are one folder per person, not per node, so every host
+//! of mine signs as me: `$NTWK_KEYS`, or `~/.local/share/ntwk/keys` (see [`default_keys`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,9 +38,19 @@ use tokio::sync::{mpsc, oneshot};
 /// The node, built from ../node
 pub const NODE_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../node/target/wasm32-unknown-unknown/release/ntwk_node.wasm"));
 
+/// The key folder every host of mine shares: `$NTWK_KEYS`, or `~/.local/share/ntwk/keys`
+pub fn default_keys() -> PathBuf {
+    if let Some(k) = std::env::var_os("NTWK_KEYS") {
+        return PathBuf::from(k);
+    }
+    let base = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    base.join(".local/share/ntwk/keys")
+}
+
 /// A host to start: the handlers every ntwk host has, and any more an app needs
 pub struct Builder {
     home: PathBuf,
+    keys: PathBuf,
     tx: mpsc::UnboundedSender<TheaterCommand>,
     rx: mpsc::UnboundedReceiver<TheaterCommand>,
     registry: HandlerRegistry,
@@ -47,9 +58,15 @@ pub struct Builder {
 }
 
 impl Builder {
-    /// self, filesystem (rooted at `home`), message-server, rpc, keys (`home/keys`) and random
+    /// self, filesystem (rooted at `home`), message-server, rpc, keys ([`default_keys`]) and random
     pub fn new(home: impl Into<PathBuf>) -> Self {
+        Self::with_keys(home, default_keys())
+    }
+
+    /// [`Builder::new`], with another key folder
+    pub fn with_keys(home: impl Into<PathBuf>, keys: impl Into<PathBuf>) -> Self {
         let home = home.into();
+        let keys = keys.into();
         let (tx, rx) = mpsc::unbounded_channel();
         let router = MessageRouter::new();
         let mut registry = HandlerRegistry::new();
@@ -60,9 +77,9 @@ impl Builder {
         ));
         registry.register(MessageServerHandler::new(None, router.clone()));
         registry.register(RpcHandler::new(tx.clone()));
-        registry.register(KeysHandler::new(KeysHandlerConfig { dir: Some(home.join("keys")) }));
+        registry.register(KeysHandler::new(KeysHandlerConfig { dir: Some(keys.clone()) }));
         registry.register(RandomHandler::new(RandomHandlerConfig::default()));
-        Builder { home, tx, rx, registry, router }
+        Builder { home, keys, tx, rx, registry, router }
     }
 
     /// Another handler, for the actors that ask for it (tcp, runtime, ...)
@@ -78,11 +95,10 @@ impl Builder {
 
     /// Start the runtime, and the node in it
     pub async fn start(self) -> Result<Host, String> {
-        for d in ["node", "keys"] {
-            let p = self.home.join(d);
+        for p in [self.home.join("node"), self.keys.clone()] {
             std::fs::create_dir_all(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         }
-        let Builder { home, tx, rx, registry, router } = self;
+        let Builder { home, tx, rx, registry, router, .. } = self;
         let tx_rt = tx.clone();
         tokio::spawn(async move {
             match theater::theater_runtime::TheaterRuntime::new(tx_rt, rx, registry, Arc::new(ResourceCache::new()), theater_native::TokioSpawn).await {
@@ -92,10 +108,11 @@ impl Builder {
                 Err(e) => eprintln!("ntwk: the runtime didn't start: {e}"),
             }
         });
-        let mut host = Host { home, tx, router, node: TheaterId::generate() };
+        let mut host = Host { home, tx, router, node: TheaterId::generate(), node_handle: None };
         let handlers = vec![HandlerConfig::unit("self"), host.fs("node"), HandlerConfig::unit("message-server")];
-        let (node, _) = host.spawn("ntwk-node", NODE_WASM, handlers).await?;
+        let (node, handle) = host.spawn("ntwk-node", NODE_WASM, handlers).await?;
         host.node = node;
+        host.node_handle = Some(handle);
         Ok(host)
     }
 }
@@ -106,9 +123,15 @@ pub struct Host {
     tx: mpsc::UnboundedSender<TheaterCommand>,
     router: MessageRouter,
     node: TheaterId,
+    node_handle: Option<ActorHandle>,
 }
 
 impl Host {
+    /// The node's handle, for a host that calls it itself (a test, a debugging tool)
+    pub fn node_handle(&self) -> &ActorHandle {
+        self.node_handle.as_ref().expect("the node runs once the host has started")
+    }
+
     /// The node's actor id: what an app calls `ntwk:core/ntwk-node.*` on
     pub fn node(&self) -> TheaterId {
         self.node

@@ -1,0 +1,19 @@
+[package]
+name = "ntwk-syncer-actor"
+version = "0.1.0"
+edition = "2021"
+description = "ntwk's default syncer: set reconciliation and push between nodes"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+packr-guest = "0.24"
+theater-guest = { path = "../../../theater/crates/theater-guest" }
+ed25519-dalek = { version = "2", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
