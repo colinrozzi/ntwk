@@ -1,16 +1,16 @@
-//! ntwk's default syncer: the sync protocol (ntwk-sync, ../../sync) in an actor of its own, for a
-//! host that wants its node synced without an app doing it.
+//! ntwk's default syncer, for a host that wants its node synced without an app doing it.
 //!
-//! Its scopes are state machines, one each. Its policy:
+//! An actor composed of three packages (tools/compose.py): this entry, ntwk-sync (the protocol,
+//! sync/package) and ntwk-client (the node, client/). The entry owns the connections and the
+//! node's watch, and gives the protocol `ntwk:sync/app`: its key, its index and its policy. Its
+//! scopes are state machines, one each, and its policy:
 //!
 //! - `sync(sm, keys)`: sync this machine with nodes holding these keys, and with my own nodes (the
 //!   ones holding this syncer's key: every node of mine shares a key folder).
 //! - `everything(true)`: sync every machine with my own nodes, and take up any machine they have.
 //!
-//! To its node it is one more client: it watches it (every event, from the first) to keep its
-//! index, one set of ids per machine, and admits what peers send. It reads an event only to learn
-//! its machine. An app that knows what its machines mean (which belong together, who may have
-//! them) drives ntwk-sync itself instead.
+//! The protocol calls back into this entry while it runs (for ids, events, the policy), so nothing
+//! here holds the state while it calls the protocol.
 
 #![no_std]
 
@@ -22,9 +22,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
-use ntwk_sync::{App, Out, Sync};
 use packr_guest::{export, import, pack_types, Value, ValueType};
-use sha2::{Digest, Sha256};
 use theater_guest::StateCell;
 
 packr_guest::setup_guest!();
@@ -33,129 +31,57 @@ pack_types!(file = "syncer.pact");
 
 #[import(module = "theater:simple/self", name = "log")]
 fn log(msg: String);
-
 #[import(module = "theater:simple/self", name = "self")]
 fn self_id() -> String;
 
-#[import(module = "theater:simple/rpc", name = "call")]
-fn rpc_call(actor_id: String, function: String, params: Value, options: Value) -> Value;
-
 #[import(module = "theater:simple/tcp", name = "connect")]
 fn tcp_connect(address: String) -> Result<String, String>;
-
 #[import(module = "theater:simple/tcp", name = "listen")]
 fn tcp_listen(address: String) -> Result<String, String>;
-
 #[import(module = "theater:simple/tcp", name = "activate")]
 fn tcp_activate(conn: String) -> Result<(), String>;
-
 #[import(module = "theater:simple/tcp", name = "set-active")]
 fn tcp_set_active(conn: String, mode: String) -> Result<(), String>;
-
 #[import(module = "theater:simple/tcp", name = "send")]
 fn tcp_send(conn: String, data: Vec<u8>) -> Result<u64, String>;
-
 #[import(module = "theater:simple/tcp", name = "close")]
 fn tcp_close(conn: String) -> Result<(), String>;
 
-#[import(module = "theater:simple/keys", name = "key-new")]
-fn key_new(name: String) -> Result<String, String>;
-
-#[import(module = "theater:simple/keys", name = "public")]
-fn key_public(name: String) -> Result<String, String>;
-
 #[import(module = "theater:simple/keys", name = "sign")]
 fn key_sign(name: String, data: Vec<u8>) -> Result<String, String>;
-
 #[import(module = "theater:simple/random", name = "random-u64")]
 fn random_u64() -> u64;
-
 #[import(module = "theater:simple/message-server-host", name = "register")]
 fn register() -> Result<(), String>;
 
+#[import(module = "ntwk:sync/protocol", name = "open")]
+fn sync_open(conn: String, initiator: bool) -> Value;
+#[import(module = "ntwk:sync/protocol", name = "closed")]
+fn sync_closed(conn: String) -> bool;
+#[import(module = "ntwk:sync/protocol", name = "receive")]
+fn sync_receive(conn: String, data: Vec<u8>) -> Value;
+#[import(module = "ntwk:sync/protocol", name = "stored")]
+fn sync_stored(events: Value) -> Value;
+#[import(module = "ntwk:sync/protocol", name = "refresh")]
+fn sync_refresh() -> Value;
+#[import(module = "ntwk:sync/protocol", name = "peers")]
+fn sync_peers() -> Value;
+
+#[import(module = "ntwk:client/node", name = "use")]
+fn node_use(node: String) -> Result<(), String>;
+#[import(module = "ntwk:client/node", name = "key")]
+fn node_key(name: String) -> Result<String, String>;
+#[import(module = "ntwk:client/node", name = "admit")]
+fn node_admit(file: Vec<u8>) -> Result<String, String>;
+#[import(module = "ntwk:client/node", name = "files")]
+fn node_files(ids: Vec<String>) -> Value;
+#[import(module = "ntwk:client/node", name = "watch")]
+fn node_watch(watcher: String, sms: Value, since: Value) -> Result<String, String>;
+#[import(module = "ntwk:client/events", name = "notification")]
+fn notification(message: Vec<u8>) -> Value;
+
 /// The key a syncer proves itself with: one per key folder, so all my nodes share it
 const KEY: &str = "ntwk-node";
-
-// ── the app the protocol runs for ───────────────────────────────────────────
-
-struct Node {
-    node: String,
-    key: String,
-    /// every machine's ids
-    index: BTreeMap<String, BTreeSet<String>>,
-    /// who each named machine syncs with, besides my own nodes
-    rules: BTreeMap<String, BTreeSet<String>>,
-    everything: bool,
-}
-
-impl App for Node {
-    fn key(&self) -> String {
-        self.key.clone()
-    }
-
-    fn sign(&mut self, data: &[u8]) -> Result<[u8; 64], String> {
-        let sig = key_sign(KEY.to_string(), data.to_vec())?;
-        unhex(&sig).and_then(|b| <[u8; 64]>::try_from(b.as_slice()).ok()).ok_or_else(|| "sign: not 64 bytes".to_string())
-    }
-
-    fn nonce(&mut self) -> String {
-        format!("{:016x}{:016x}", random_u64(), random_u64())
-    }
-
-    fn knows(&self, key: &str) -> bool {
-        key == self.key || self.rules.values().any(|ks| ks.contains(key))
-    }
-
-    fn offer(&self, key: &str) -> Vec<String> {
-        let mut out: BTreeSet<String> = self.rules.iter().filter(|(_, ks)| key == self.key || ks.contains(key)).map(|(sm, _)| sm.clone()).collect();
-        if key == self.key && self.everything {
-            out.extend(self.index.keys().cloned());
-        }
-        out.into_iter().collect()
-    }
-
-    fn take_up(&mut self, key: &str, scope: &str) -> bool {
-        // my own node, syncing everything: its machines are mine to sync too
-        if key == self.key && self.everything && is_id(scope) {
-            self.index.entry(scope.to_string()).or_default();
-            return true;
-        }
-        false
-    }
-
-    fn ids(&self, scope: &str, prefix: &str) -> Vec<String> {
-        match self.index.get(scope) {
-            Some(ids) => ids.range(prefix.to_string()..).take_while(|i| i.starts_with(prefix)).cloned().collect(),
-            None => Vec::new(),
-        }
-    }
-
-    fn scopes_of(&self, text: &[u8]) -> Vec<String> {
-        machine_of_text(text).into_iter().collect()
-    }
-
-    fn get(&mut self, ids: &[String]) -> Vec<(String, Vec<u8>)> {
-        match events(&self.node, ids) {
-            Ok(f) => f,
-            Err(e) => {
-                log(format!("ntwk-syncer: {}", e));
-                Vec::new()
-            }
-        }
-    }
-
-    fn admit(&mut self, file: &[u8]) -> Result<String, String> {
-        let event = Value::Record {
-            type_name: "signed-event".to_string(),
-            fields: vec![("sig".to_string(), bytes(&file[..64])), ("text".to_string(), bytes(&file[64..]))],
-        };
-        let admitted = node(&self.node, "admit", vec![event])?;
-        match field(&admitted, "core").and_then(|c| field(c, "id")) {
-            Some(Value::String(id)) => Ok(id.clone()),
-            _ => Err("admit: no id".to_string()),
-        }
-    }
-}
 
 struct Peer {
     address: String,
@@ -163,54 +89,29 @@ struct Peer {
 }
 
 struct State {
-    app: Node,
-    sync: Sync,
+    key: String,
+    /// every machine's ids
+    index: BTreeMap<String, BTreeSet<String>>,
+    /// who each named machine syncs with, besides my own nodes
+    rules: BTreeMap<String, BTreeSet<String>>,
+    everything: bool,
     peers: Vec<Peer>,
 }
 
 static STATE: StateCell<State> = StateCell::new();
 
-// ── small things ────────────────────────────────────────────────────────────
-
-fn hex(b: &[u8]) -> String {
-    const D: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(b.len() * 2);
-    for x in b {
-        s.push(D[(x >> 4) as usize] as char);
-        s.push(D[(x & 15) as usize] as char);
-    }
-    s
-}
-
-fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
-        return None;
-    }
-    let n = |c: u8| match c {
-        b'0'..=b'9' => Some(c - b'0'),
-        b'a'..=b'f' => Some(c - b'a' + 10),
-        _ => None,
-    };
-    s.as_bytes().chunks(2).map(|p| Some(n(p[0])? << 4 | n(p[1])?)).collect()
-}
-
-fn is_id(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
+// ── values ──────────────────────────────────────────────────────────────────
 
 fn s(x: &str) -> Value {
     Value::String(x.to_string())
 }
 
-fn bytes(b: &[u8]) -> Value {
-    Value::List { elem_type: ValueType::U8, items: b.iter().map(|&x| Value::U8(x)).collect() }
+fn strings(v: &[String]) -> Value {
+    Value::List { elem_type: ValueType::String, items: v.iter().map(|x| s(x)).collect() }
 }
 
-fn as_bytes(v: &Value) -> Option<Vec<u8>> {
-    match v {
-        Value::List { items, .. } => items.iter().map(|x| if let Value::U8(b) = x { Some(*b) } else { None }).collect(),
-        _ => None,
-    }
+fn rec(name: &str, fields: Vec<(&str, Value)>) -> Value {
+    Value::Record { type_name: name.to_string(), fields: fields.into_iter().map(|(n, v)| (n.to_string(), v)).collect() }
 }
 
 fn field<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
@@ -218,6 +119,24 @@ fn field<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
         Value::Record { fields, .. } => fields.iter().find(|(n, _)| n == name).map(|(_, v)| v),
         _ => None,
     }
+}
+
+fn items(v: &Value) -> &[Value] {
+    match v {
+        Value::List { items, .. } => items,
+        _ => &[],
+    }
+}
+
+fn text(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(x)) => x.clone(),
+        _ => String::new(),
+    }
+}
+
+fn as_bytes(v: &Value) -> Vec<u8> {
+    items(v).iter().filter_map(|x| if let Value::U8(b) = x { Some(*b) } else { None }).collect()
 }
 
 fn answer(r: Result<Value, String>, ok_type: ValueType) -> Value {
@@ -238,9 +157,51 @@ fn unit_ok() -> Value {
     unit_answer(Ok(()))
 }
 
-/// An event text's state machine: its `sm` line, or, for a genesis, its own id
-fn machine_of_text(text: &[u8]) -> Option<String> {
-    let mut rest = text;
+fn hex(b: &[u8]) -> String {
+    const D: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(b.len() * 2);
+    for x in b {
+        out.push(D[(x >> 4) as usize] as char);
+        out.push(D[(x & 15) as usize] as char);
+    }
+    out
+}
+
+fn unhex(h: &str) -> Option<Vec<u8>> {
+    if h.len() % 2 != 0 {
+        return None;
+    }
+    let n = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    h.as_bytes().chunks(2).map(|p| Some(n(p[0])? << 4 | n(p[1])?)).collect()
+}
+
+fn is_id(x: &str) -> bool {
+    x.len() == 64 && x.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The sum mod 2^256 of ids, as 64 hex
+fn sum(ids: &[&String]) -> String {
+    let mut acc = [0u64; 4];
+    for id in ids {
+        let mut carry = 0u128;
+        for limb in (0..4).rev() {
+            let part = id.get(limb * 16..limb * 16 + 16).and_then(|p| u64::from_str_radix(p, 16).ok()).unwrap_or(0);
+            let t = acc[limb] as u128 + part as u128 + carry;
+            acc[limb] = t as u64;
+            carry = t >> 64;
+        }
+    }
+    acc.iter().map(|l| format!("{:016x}", l)).collect()
+}
+
+/// An event text's state machine: its `sm` line, or, for a genesis, its own id. Only the core
+/// lines are read
+fn machine_of_text(t: &[u8]) -> Option<String> {
+    let mut rest = t;
     loop {
         let end = rest.iter().position(|&b| b == b'\n')?;
         let line = core::str::from_utf8(&rest[..end]).ok()?;
@@ -249,51 +210,32 @@ fn machine_of_text(text: &[u8]) -> Option<String> {
             return is_id(sm).then(|| sm.to_string());
         }
         if line.starts_with("body ") {
-            return Some(hex(&Sha256::digest(text)));
+            return Some(sha256_hex(t));
         }
     }
 }
 
-fn node(node_id: &str, f: &str, args: Vec<Value>) -> Result<Value, String> {
-    let opts = Value::Option { inner_type: ValueType::U64, value: None };
-    match rpc_call(node_id.to_string(), format!("ntwk:core/ntwk-node.{}", f), Value::Tuple(args), opts) {
-        Value::Result { value: Ok(v), .. } => Ok(*v),
-        Value::Result { value: Err(e), .. } => Err(format!("node.{}: {:?}", f, e)),
-        other => Err(format!("node.{}: {:?}", f, other)),
-    }
+fn sha256_hex(t: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex(&Sha256::digest(t))
 }
 
-/// The event files (signature, then text) of the ids the node holds
-fn events(node_id: &str, ids: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let mut out = Vec::new();
-    for batch in ids.chunks(64) {
-        let list = Value::List { elem_type: ValueType::String, items: batch.iter().map(|i| s(i)).collect() };
-        let Value::List { items, .. } = node(node_id, "get", vec![list])? else { return Err("get: not a list".to_string()) };
-        for (id, item) in batch.iter().zip(items.iter()) {
-            if let Value::Option { value: Some(ev), .. } = item {
-                if let (Some(sig), Some(text)) = (field(ev, "sig").and_then(as_bytes), field(ev, "text").and_then(as_bytes)) {
-                    let mut file = sig;
-                    file.extend_from_slice(&text);
-                    out.push((id.clone(), file));
-                }
-            }
-        }
-    }
-    Ok(out)
-}
+// ── the protocol's answers, on TCP ──────────────────────────────────────────
 
-// ── the protocol's bytes, on TCP ────────────────────────────────────────────
-
-/// Send what the protocol said to send, and close what it said to close
-fn act(out: Out) {
-    for (conn, data) in out.send {
+/// Send what the protocol said to send, close what it said to close
+fn act(out: Value) {
+    for send in items(field(&out, "send").unwrap_or(&Value::Bool(false))) {
+        let conn = text(field(send, "conn"));
+        let data = field(send, "data").map(as_bytes).unwrap_or_default();
         if let Err(e) = tcp_send(conn.clone(), data) {
             log(format!("ntwk-syncer: send on {}: {}", conn, e));
         }
     }
-    for (conn, why) in out.close {
-        log(format!("ntwk-syncer: dropping {}: {}", conn, why));
+    for close in items(field(&out, "close").unwrap_or(&Value::Bool(false))) {
+        let conn = text(field(close, "conn"));
+        log(format!("ntwk-syncer: dropping {}: {}", conn, text(field(close, "why"))));
         let _ = tcp_close(conn.clone());
+        sync_closed(conn.clone());
         forget(&conn);
     }
 }
@@ -308,40 +250,124 @@ fn forget(conn: &str) {
     });
 }
 
-/// Run a protocol call with the app beside it
-fn with_sync(f: impl FnOnce(&mut Sync, &mut Node) -> Out) {
-    let out = STATE.with_mut(|st| {
-        let State { app, sync, .. } = st;
-        f(sync, app)
-    });
-    act(out);
-}
-
 /// Connect to every peer it isn't connected to
 fn connect_all() {
     let todo: Vec<String> = STATE.with(|st| st.peers.iter().filter(|p| p.conn.is_none()).map(|p| p.address.clone()).collect());
     for address in todo {
-        if let Ok(conn) = tcp_connect(address.clone()) {
-            STATE.with_mut(|st| {
-                if let Some(p) = st.peers.iter_mut().find(|p| p.address == address) {
-                    p.conn = Some(conn.clone());
-                }
-            });
-            with_sync(|sync, app| sync.open(app, &conn, true));
-            if let Err(e) = tcp_set_active(conn.clone(), "active".to_string()) {
-                log(format!("ntwk-syncer: {}: {}", address, e));
-                with_sync(|sync, _| {
-                    sync.closed(&conn);
-                    Out::default()
-                });
-                forget(&conn);
-            }
-        }
         // not up: the next tick tries again
+        let Ok(conn) = tcp_connect(address.clone()) else { continue };
+        STATE.with_mut(|st| {
+            if let Some(p) = st.peers.iter_mut().find(|p| p.address == address) {
+                p.conn = Some(conn.clone());
+            }
+        });
+        act(sync_open(conn.clone(), true));
+        if let Err(e) = tcp_set_active(conn.clone(), "active".to_string()) {
+            log(format!("ntwk-syncer: {}: {}", address, e));
+            sync_closed(conn.clone());
+            forget(&conn);
+        }
     }
 }
 
-// ── exports ─────────────────────────────────────────────────────────────────
+// ── ntwk:sync/app: what the protocol asks of this syncer ────────────────────
+
+#[export(name = "ntwk:sync/app.key")]
+fn app_key() -> String {
+    STATE.with(|st| st.key.clone())
+}
+
+#[export(name = "ntwk:sync/app.sign")]
+fn app_sign(data: Vec<u8>) -> Result<Vec<u8>, String> {
+    let sig = key_sign(KEY.to_string(), data)?;
+    unhex(&sig).filter(|b| b.len() == 64).ok_or_else(|| "sign: not 64 bytes".to_string())
+}
+
+#[export(name = "ntwk:sync/app.nonce")]
+fn app_nonce() -> String {
+    format!("{:016x}{:016x}", random_u64(), random_u64())
+}
+
+#[export(name = "ntwk:sync/app.knows")]
+fn app_knows(key: String) -> bool {
+    STATE.with(|st| key == st.key || st.rules.values().any(|ks| ks.contains(&key)))
+}
+
+#[export(name = "ntwk:sync/app.offer")]
+fn app_offer(key: String) -> Vec<String> {
+    STATE.with(|st| {
+        let mut out: BTreeSet<String> = st.rules.iter().filter(|(_, ks)| key == st.key || ks.contains(&key)).map(|(sm, _)| sm.clone()).collect();
+        if key == st.key && st.everything {
+            out.extend(st.index.keys().cloned());
+        }
+        out.into_iter().collect()
+    })
+}
+
+#[export(name = "ntwk:sync/app.take-up")]
+fn app_take_up(key: String, scope: String) -> bool {
+    // my own node, syncing everything: its machines are mine to sync too
+    STATE.with_mut(|st| {
+        if key == st.key && st.everything && is_id(&scope) {
+            st.index.entry(scope).or_default();
+            return true;
+        }
+        false
+    })
+}
+
+fn under<'a>(ids: &'a BTreeSet<String>, prefix: &str) -> Vec<&'a String> {
+    ids.range(prefix.to_string()..).take_while(|i| i.starts_with(prefix)).collect()
+}
+
+#[export(name = "ntwk:sync/app.ids")]
+fn app_ids(scope: String, prefix: String) -> Vec<String> {
+    STATE.with(|st| st.index.get(&scope).map(|ids| under(ids, &prefix).into_iter().cloned().collect()).unwrap_or_default())
+}
+
+#[export(name = "ntwk:sync/app.fingerprints")]
+fn app_fingerprints(scope: String, prefixes: Vec<String>) -> Value {
+    let empty = BTreeSet::new();
+    let items = STATE.with(|st| {
+        let ids = st.index.get(&scope).unwrap_or(&empty);
+        prefixes
+            .iter()
+            .map(|p| {
+                let these = under(ids, p);
+                rec("fingerprint", vec![("sum", s(&sum(&these))), ("count", Value::U64(these.len() as u64))])
+            })
+            .collect()
+    });
+    Value::List { elem_type: ValueType::Record("fingerprint".to_string()), items }
+}
+
+#[export(name = "ntwk:sync/app.in-scopes")]
+fn app_in_scopes(scopes: Vec<String>, ids: Vec<String>) -> Vec<String> {
+    STATE.with(|st| ids.into_iter().filter(|i| scopes.iter().any(|sc| st.index.get(sc).map_or(false, |set| set.contains(i)))).collect())
+}
+
+#[export(name = "ntwk:sync/app.scopes-of")]
+fn app_scopes_of(text: Vec<u8>) -> Vec<String> {
+    machine_of_text(&text).into_iter().collect()
+}
+
+#[export(name = "ntwk:sync/app.get")]
+fn app_get(ids: Vec<String>) -> Value {
+    match node_files(ids) {
+        Value::Result { value: Ok(v), .. } => *v,
+        other => {
+            log(format!("ntwk-syncer: get: {:?}", other));
+            Value::List { elem_type: ValueType::Record("event-file".to_string()), items: Vec::new() }
+        }
+    }
+}
+
+#[export(name = "ntwk:sync/app.admit")]
+fn app_admit(file: Vec<u8>) -> Result<String, String> {
+    node_admit(file)
+}
+
+// ── the host's interface ────────────────────────────────────────────────────
 
 #[export(name = "theater:simple/actor.init")]
 fn init(_config: Value) -> Value {
@@ -349,23 +375,16 @@ fn init(_config: Value) -> Value {
 }
 
 #[export(name = "ntwk:sync/syncer.setup")]
-fn setup(node_id: String, listen: String) -> Value {
+fn setup(node: String, listen: String) -> Value {
     let r = (|| {
-        let key = match key_public(KEY.to_string()) {
-            Ok(k) => k,
-            // another node sharing the key folder may make it first
-            Err(_) => key_new(KEY.to_string()).or_else(|_| key_public(KEY.to_string()))?,
-        };
-        STATE.set(State {
-            app: Node { node: node_id.clone(), key: key.clone(), index: BTreeMap::new(), rules: BTreeMap::new(), everything: false },
-            sync: Sync::new(),
-            peers: Vec::new(),
-        });
+        node_use(node)?;
+        let key = node_key(KEY.to_string())?;
+        STATE.set(State { key: key.clone(), index: BTreeMap::new(), rules: BTreeMap::new(), everything: false, peers: Vec::new() });
         register()?;
         // every event, from the first: the index
         let every = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
-        node(&node_id, "watch", vec![s(&self_id()), every, since])?;
+        node_watch(self_id(), every, since)?;
         tcp_listen(listen.clone()).map_err(|e| format!("listening on {}: {}", listen, e))?;
         log(format!("ntwk-syncer: {} on {}", &key[..8], listen));
         Ok(Value::String(key))
@@ -378,20 +397,18 @@ fn sync(sm: String, keys: Vec<String>) -> Value {
     if !is_id(&sm) || !keys.iter().all(|k| is_id(k)) {
         return unit_answer(Err("sync: wants a 64-hex machine and 64-hex keys".to_string()));
     }
-    with_sync(|sync, app| {
-        app.rules.entry(sm.clone()).or_default().extend(keys);
-        app.index.entry(sm).or_default();
-        sync.refresh(app)
+    STATE.with_mut(|st| {
+        st.rules.entry(sm.clone()).or_default().extend(keys);
+        st.index.entry(sm).or_default();
     });
+    act(sync_refresh());
     unit_ok()
 }
 
 #[export(name = "ntwk:sync/syncer.everything")]
 fn everything(on: bool) -> Value {
-    with_sync(|sync, app| {
-        app.everything = on;
-        sync.refresh(app)
-    });
+    STATE.with_mut(|st| st.everything = on);
+    act(sync_refresh());
     unit_ok()
 }
 
@@ -418,42 +435,47 @@ fn tick() -> Value {
 
 #[export(name = "ntwk:sync/syncer.status")]
 fn status() -> Value {
-    let text = STATE.with(|st| {
-        let mut out = format!("key {}\n", st.app.key);
-        out.push_str(&format!("everything with my own nodes: {}\n", if st.app.everything { "yes" } else { "no" }));
-        for (sm, ids) in &st.app.index {
-            let with = match st.app.rules.get(sm) {
+    let peers = sync_peers();
+    let describe = |conn: &str| match items(&peers).iter().find(|p| text(field(p, "conn")) == conn) {
+        Some(p) => match field(p, "key") {
+            Some(Value::Option { value: Some(k), .. }) => {
+                let k = text(Some(k));
+                format!("{} syncing {} machines", &k[..8.min(k.len())], field(p, "scopes").map(|v| items(v).len()).unwrap_or(0))
+            }
+            _ => "connecting".to_string(),
+        },
+        None => "not connected".to_string(),
+    };
+    let mut out = STATE.with(|st| {
+        let mut out = format!("key {}\n", st.key);
+        out.push_str(&format!("everything with my own nodes: {}\n", if st.everything { "yes" } else { "no" }));
+        for (sm, ids) in &st.index {
+            let with = match st.rules.get(sm) {
                 Some(ks) if !ks.is_empty() => format!(", also with {}", ks.iter().map(|k| &k[..8]).collect::<Vec<_>>().join(" ")),
                 _ => String::new(),
             };
             out.push_str(&format!("machine {} {} events{}\n", &sm[..16], ids.len(), with));
         }
-        let peers = st.sync.peers();
-        let describe = |conn: &str| match peers.iter().find(|p| p.conn == conn) {
-            Some(p) => match &p.key {
-                Some(k) => format!("{} syncing {} machines", &k[..8], p.scopes.len()),
-                None => "connecting".to_string(),
-            },
-            None => "not connected".to_string(),
-        };
         for p in &st.peers {
             out.push_str(&format!("peer {} {}\n", p.address, p.conn.as_deref().map(|c| describe(c)).unwrap_or_else(|| "not connected".to_string())));
         }
-        for p in peers.iter().filter(|p| !p.initiator) {
-            out.push_str(&format!("incoming {}\n", describe(&p.conn)));
-        }
         out
     });
-    answer(Ok(Value::String(text)), ValueType::String)
+    for p in items(&peers) {
+        if matches!(field(p, "initiator"), Some(Value::Bool(false))) {
+            out.push_str(&format!("incoming {}\n", describe(&text(field(p, "conn")))));
+        }
+    }
+    answer(Ok(Value::String(out)), ValueType::String)
 }
 
 #[export(name = "theater:simple/tcp-client.handle-connection")]
 fn handle_connection(conn: String) -> Value {
-    let r = tcp_activate(conn.clone());
-    if r.is_ok() {
-        with_sync(|sync, app| sync.open(app, &conn, false));
+    if let Err(e) = tcp_activate(conn.clone()) {
+        return unit_answer(Err(e));
     }
-    unit_answer(r.and_then(|_| tcp_set_active(conn, "active".to_string())))
+    act(sync_open(conn.clone(), false));
+    unit_answer(tcp_set_active(conn, "active".to_string()))
 }
 
 #[export(name = "theater:simple/tcp-client.handle-connection-transfer")]
@@ -464,42 +486,33 @@ fn handle_connection_transfer(conn: String) -> Value {
 
 #[export(name = "theater:simple/tcp-client.on-data")]
 fn on_data(conn: String, data: Vec<u8>) -> Value {
-    with_sync(|sync, app| sync.receive(app, &conn, &data));
+    act(sync_receive(conn, data));
     unit_ok()
 }
 
 #[export(name = "theater:simple/tcp-client.on-close")]
 fn on_close(conn: String, _reason: String) -> Value {
-    with_sync(|sync, _| {
-        sync.closed(&conn);
-        Out::default()
-    });
+    sync_closed(conn.clone());
     forget(&conn);
     unit_ok()
 }
 
-/// The node stored events: index them, and hand them to the protocol to push
+/// The node stored events: index them, and hand the new ones to the protocol to push
 #[export(name = "theater:simple/message-server-client.handle-send")]
 fn handle_send(message: Vec<u8>) -> Value {
-    let text = String::from_utf8_lossy(&message);
-    // `<pos> <id> <sm|-> <author> <parents>`
-    let stored: Vec<(String, Vec<String>)> = text
-        .lines()
-        .skip(1)
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split(' ').collect();
-            let (id, sm) = (*f.get(1)?, *f.get(2)?);
-            is_id(id).then(|| (id.to_string(), vec![if sm == "-" { id.to_string() } else { sm.to_string() }]))
-        })
-        .collect();
-    with_sync(|sync, app| {
-        let fresh: Vec<(String, Vec<String>)> = stored.into_iter().filter(|(id, sms)| app.index.entry(sms[0].clone()).or_default().insert(id.clone())).collect();
-        if fresh.is_empty() {
-            Out::default()
-        } else {
-            sync.stored(app, &fresh)
+    let Value::Option { value: Some(n), .. } = notification(message) else { return unit_ok() };
+    let mut fresh = Vec::new();
+    STATE.with_mut(|st| {
+        for e in items(field(&n, "stored").unwrap_or(&Value::Bool(false))) {
+            let (id, sm) = (text(field(e, "id")), text(field(e, "sm")));
+            if st.index.entry(sm.clone()).or_default().insert(id.clone()) {
+                fresh.push(rec("stored-event", vec![("id", s(&id)), ("scopes", strings(&[sm]))]));
+            }
         }
     });
+    if !fresh.is_empty() {
+        act(sync_stored(Value::List { elem_type: ValueType::Record("stored-event".to_string()), items: fresh }));
+    }
     unit_ok()
 }
 
@@ -510,13 +523,7 @@ fn handle_request(_id: String, _message: Vec<u8>) -> Value {
 
 #[export(name = "theater:simple/message-server-client.handle-channel-open")]
 fn handle_channel_open(_id: String, _message: Vec<u8>) -> Value {
-    let refuse = Value::Record {
-        type_name: "channel-accept".to_string(),
-        fields: vec![
-            ("accepted".to_string(), Value::Bool(false)),
-            ("message".to_string(), Value::Option { inner_type: ValueType::List(Box::new(ValueType::U8)), value: None }),
-        ],
-    };
+    let refuse = rec("channel-accept", vec![("accepted", Value::Bool(false)), ("message", Value::Option { inner_type: ValueType::List(Box::new(ValueType::U8)), value: None })]);
     answer(Ok(refuse), ValueType::Record("channel-accept".to_string()))
 }
 

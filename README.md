@@ -36,6 +36,27 @@ every other command hands its words to the cli actor through `up`'s socket. Ever
 
 Apps live in their own repos and bring their own node through ntwk-host: ntwk-chat is the first.
 
+## Packages
+
+The parts an app reuses are packr packages: wasm with a typed (pact) surface that `tools/compose.py`
+links into an actor, each keeping its own memory. An actor is an *entry* (which owns the actor's
+exports, so Theater's callbacks: connections, messages) composed with the packages it's made of.
+`./build.sh` puts them in `build/`:
+
+- `ntwk-sync.wasm` (sync/package): the sync protocol. Exports `ntwk:sync/protocol`; imports
+  `ntwk:sync/app`, which the actor gives it: its key, its node, its policy. No host imports.
+- `ntwk-client.wasm` (client/): an app's client of its node: read events and watch notifications;
+  write, sign and admit events; watch. Needs the rpc and keys handlers.
+- `ntwk-syncer.wasm`: the default syncer, composed: `syncer/actor` + ntwk-sync + ntwk-client.
+
+```sh
+tools/compose.py -o my-actor.wasm my-entry.wasm build/ntwk-sync.wasm build/ntwk-client.wasm
+```
+
+Each import one package makes that another exports is linked (an import names a whole interface,
+so declare all of an interface you import, as its package's .pact does); the rest stay host
+imports. Needs `packr` 0.25 (build.sh installs it into tools/packr) and binaryen's `wasm-merge`.
+
 ## Syncing
 
 Syncing is a role an app plays: the app knows what its state machines mean (which belong

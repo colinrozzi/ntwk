@@ -22,7 +22,7 @@ use serde::Serialize;
 use theater_handler_tcp::{TcpHandler, TcpHandlerConfig};
 
 /// The syncer, built from actor/
-pub const SYNCER_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/actor/target/wasm32-unknown-unknown/release/ntwk_syncer_actor.wasm"));
+pub const SYNCER_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../build/ntwk-syncer.wasm"));
 
 /// How often the syncer looks for peers and reconnects
 const TICK: Duration = Duration::from_secs(2);

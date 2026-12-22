@@ -81,9 +81,15 @@ pub trait App {
 
     /// The ids in a scope under a hex prefix ("" for all), sorted
     fn ids(&self, scope: &str, prefix: &str) -> Vec<String>;
-    /// The sum mod 2^256 of those ids, as 64 hex, and how many: an app with a cache overrides it
-    fn fingerprint(&self, scope: &str, prefix: &str) -> (String, usize) {
-        fingerprint(&self.ids(scope, prefix))
+    /// For each prefix, the sum mod 2^256 of the scope's ids under it, as 64 hex, and how many. One
+    /// call for many, as the protocol asks for 16 at once: an app with a cache overrides it
+    fn fingerprints(&self, scope: &str, prefixes: &[String]) -> Vec<(String, usize)> {
+        prefixes.iter().map(|p| fingerprint(&self.ids(scope, p))).collect()
+    }
+    /// Of these ids, the ones in any of these scopes
+    fn in_scopes(&self, scopes: &[String], ids: &[String]) -> Vec<String> {
+        let held: BTreeSet<String> = scopes.iter().flat_map(|s| self.ids(s, "")).collect();
+        ids.iter().filter(|i| held.contains(*i)).cloned().collect()
     }
     /// The scopes an event belongs to, by its text: what may be accepted from a peer
     fn scopes_of(&self, text: &[u8]) -> Vec<String>;
@@ -366,7 +372,7 @@ impl Sync {
             let todo: Vec<String> = c.active().filter(|s| !c.started.contains(*s)).cloned().collect();
             c.started.extend(todo.iter().cloned());
             for scope in todo {
-                let (sum, count) = app.fingerprint(&scope, "");
+                let (sum, count) = app.fingerprints(&scope, &[String::new()]).pop().unwrap_or_default();
                 out.frame(conn, format!("range {} - {} {}", scope, sum, count).as_bytes());
             }
         }
@@ -442,7 +448,7 @@ impl Sync {
                 if !self.active(conn, scope) {
                     return Err(format!("range: {} isn't synced here", scope));
                 }
-                let (mine, n) = app.fingerprint(scope, prefix);
+                let (mine, n) = app.fingerprints(scope, &[prefix.to_string()]).pop().unwrap_or_default();
                 if mine == *sum && n.to_string() == *count {
                     return Ok(());
                 }
@@ -450,9 +456,8 @@ impl Sync {
                     let ids = app.ids(scope, prefix);
                     out.frame(conn, format!("have {} {} {}", scope, wire(prefix), ids.join(" ")).trim_end().as_bytes());
                 } else {
-                    for d in "0123456789abcdef".chars() {
-                        let sub = format!("{}{}", prefix, d);
-                        let (sum, count) = app.fingerprint(scope, &sub);
+                    let subs: Vec<String> = "0123456789abcdef".chars().map(|d| format!("{}{}", prefix, d)).collect();
+                    for (sub, (sum, count)) in subs.iter().zip(app.fingerprints(scope, &subs)) {
                         out.frame(conn, format!("range {} {} {} {}", scope, sub, sum, count).as_bytes());
                     }
                 }
@@ -483,13 +488,8 @@ impl Sync {
             "want" => {
                 // only ids in a scope active here
                 let active: Vec<String> = self.conns.get(conn).map(|c| c.active().cloned().collect()).unwrap_or_default();
-                let ids: Vec<String> = text()?
-                    .split(' ')
-                    .filter(|i| is_id(i))
-                    .take(MAX_NAMES)
-                    .filter(|i| active.iter().any(|s| !app.ids(s, i).is_empty()))
-                    .map(|i| i.to_string())
-                    .collect();
+                let asked: Vec<String> = text()?.split(' ').filter(|i| is_id(i)).take(MAX_NAMES).map(|i| i.to_string()).collect();
+                let ids = if asked.is_empty() { asked } else { app.in_scopes(&active, &asked) };
                 if !ids.is_empty() {
                     let files = app.get(&ids);
                     out.events(conn, &files);

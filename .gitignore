@@ -1,0 +1,3 @@
+# the packr CLI, installed by build.sh
+tools/packr/
+build/

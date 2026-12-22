@@ -1,0 +1,19 @@
+[package]
+name = "ntwk-client"
+version = "0.1.0"
+edition = "2021"
+description = "A node's client, as a packr package: talk to an ntwk node, read and write events"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+packr-guest = "0.24"
+theater-guest = { path = "../../theater/crates/theater-guest" }
+sha2 = { version = "0.10", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true

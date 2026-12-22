@@ -1,0 +1,82 @@
+// ntwk-sync as a package (../src/lib.rs says what the protocol does). It does no I/O and imports
+// nothing from the host: link it into an actor, which owns the connections, hands it what arrives
+// and sends what it answers, and provides ntwk:sync/app: its key, its node and its policy.
+
+record send {
+    conn: string,
+    data: list<u8>,
+}
+
+record close {
+    conn: string,
+    why: string,
+}
+
+// what to do after a call: bytes to send, connections to close
+record out {
+    send: list<send>,
+    close: list<close>,
+}
+
+record peer {
+    conn: string,
+    // its key, once it proved it
+    key: option<string>,
+    initiator: bool,
+    // the scopes active on the connection
+    scopes: list<string>,
+}
+
+// an event the node stored, and the scopes it belongs to
+record stored-event {
+    id: string,
+    scopes: list<string>,
+}
+
+record fingerprint {
+    sum: string,
+    count: u64,
+}
+
+record event-file {
+    id: string,
+    // the 64-byte signature, then the text
+    file: list<u8>,
+}
+
+imports {
+    // what the protocol needs of the app it runs for
+    ntwk:sync/app {
+        // the key this side proves itself with (64 hex), a signature by it, a fresh nonce (hex)
+        key: func() -> string,
+        sign: func(data: list<u8>) -> result<list<u8>, string>,
+        nonce: func() -> string,
+        // may a peer with this key connect; the scopes this side syncs with it; a peer offered a
+        // scope this side doesn't: take it up? (then offer must include it)
+        knows: func(key: string) -> bool,
+        offer: func(key: string) -> list<string>,
+        take-up: func(key: string, scope: string) -> bool,
+        // a scope's ids under a hex prefix ("" for all), sorted; for each prefix, their sum mod
+        // 2^256 and count; of these ids, those in any of these scopes; an event text's scopes
+        ids: func(scope: string, prefix: string) -> list<string>,
+        fingerprints: func(scope: string, prefixes: list<string>) -> list<fingerprint>,
+        in-scopes: func(scopes: list<string>, ids: list<string>) -> list<string>,
+        scopes-of: func(text: list<u8>) -> list<string>,
+        // the node: the events it holds of these ids; admit one, answering its id
+        get: func(ids: list<string>) -> list<event-file>,
+        admit: func(file: list<u8>) -> result<string, string>,
+    }
+}
+
+exports {
+    // a connection opened, by this side (initiator) or the other: answers the hello
+    ntwk:sync/protocol.open: func(conn: string, initiator: bool) -> out,
+    ntwk:sync/protocol.closed: func(conn: string) -> bool,
+    // bytes arrived on a connection
+    ntwk:sync/protocol.receive: func(conn: string, data: list<u8>) -> out,
+    // the node stored these: push them
+    ntwk:sync/protocol.stored: func(events: list<stored-event>) -> out,
+    // the app's policy changed: subscribe each connection to what it now syncs
+    ntwk:sync/protocol.refresh: func() -> out,
+    ntwk:sync/protocol.peers: func() -> list<peer>,
+}

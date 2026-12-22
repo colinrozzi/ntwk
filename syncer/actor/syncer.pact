@@ -1,17 +1,77 @@
-// ntwk's default syncer, as one actor: the interface a host and apps call, and what it imports.
+// ntwk's default syncer: an entry composed with the ntwk-sync and ntwk-client packages
+// (tools/compose.py). The interface a host calls, the protocol and node it uses, and the
+// ntwk:sync/app it gives the protocol.
 
 record channel-accept {
     accepted: bool,
     message: option<list<u8>>,
 }
 
+// ntwk-sync's (sync/package/sync.pact)
+record send {
+    conn: string,
+    data: list<u8>,
+}
+
+record close {
+    conn: string,
+    why: string,
+}
+
+record out {
+    send: list<send>,
+    close: list<close>,
+}
+
+record peer {
+    conn: string,
+    key: option<string>,
+    initiator: bool,
+    scopes: list<string>,
+}
+
+record stored-event {
+    id: string,
+    scopes: list<string>,
+}
+
+record fingerprint {
+    sum: string,
+    count: u64,
+}
+
+record event-file {
+    id: string,
+    file: list<u8>,
+}
+
+// ntwk-client's (client/client.pact)
+record event {
+    id: string,
+    author: string,
+    sm: string,
+    genesis: bool,
+    parents: list<string>,
+    body: list<u8>,
+}
+
+record stored {
+    pos: u64,
+    id: string,
+    sm: string,
+    author: string,
+    parents: list<string>,
+}
+
+record notification {
+    watch: string,
+    stored: list<stored>,
+}
+
 imports {
     theater:simple/self {
         log: func(msg: string),
         self: func() -> string,
-    }
-    theater:simple/rpc {
-        call: func(actor-id: string, function: string, params: value, options: value) -> value,
     }
     theater:simple/tcp {
         connect: func(address: string) -> result<string, string>,
@@ -32,9 +92,45 @@ imports {
     theater:simple/message-server-host {
         register: func() -> result<_, string>,
     }
+    ntwk:sync/protocol {
+        open: func(conn: string, initiator: bool) -> out,
+        closed: func(conn: string) -> bool,
+        receive: func(conn: string, data: list<u8>) -> out,
+        stored: func(events: list<stored-event>) -> out,
+        refresh: func() -> out,
+        peers: func() -> list<peer>,
+    }
+    // ntwk-client's, whole (an import names a whole interface: client/client.pact)
+    ntwk:client/node {
+        use: func(node: string) -> result<_, string>,
+        key: func(name: string) -> result<string, string>,
+        publish: func(key: string, sm: option<string>, parents: list<string>, body: list<u8>) -> result<string, string>,
+        admit: func(file: list<u8>) -> result<string, string>,
+        files: func(ids: list<string>) -> result<list<event-file>, string>,
+        events: func(ids: list<string>) -> result<list<event>, string>,
+        watch: func(watcher: string, sms: option<list<string>>, since: option<u64>) -> result<string, string>,
+        unwatch: func(watch: string) -> result<_, string>,
+    }
+    ntwk:client/events {
+        read: func(text: list<u8>) -> result<event, string>,
+        notification: func(message: list<u8>) -> option<notification>,
+    }
 }
 
 exports {
+    ntwk:sync/app.key: func() -> string,
+    ntwk:sync/app.sign: func(data: list<u8>) -> result<list<u8>, string>,
+    ntwk:sync/app.nonce: func() -> string,
+    ntwk:sync/app.knows: func(key: string) -> bool,
+    ntwk:sync/app.offer: func(key: string) -> list<string>,
+    ntwk:sync/app.take-up: func(key: string, scope: string) -> bool,
+    ntwk:sync/app.ids: func(scope: string, prefix: string) -> list<string>,
+    ntwk:sync/app.fingerprints: func(scope: string, prefixes: list<string>) -> list<fingerprint>,
+    ntwk:sync/app.in-scopes: func(scopes: list<string>, ids: list<string>) -> list<string>,
+    ntwk:sync/app.scopes-of: func(text: list<u8>) -> list<string>,
+    ntwk:sync/app.get: func(ids: list<string>) -> list<event-file>,
+    ntwk:sync/app.admit: func(file: list<u8>) -> result<string, string>,
+
     theater:simple/actor.init: func(config: value) -> result<_, string>,
 
     // once: the node to sync, and where to listen for peers. Answers this syncer's key
