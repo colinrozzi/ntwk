@@ -83,8 +83,53 @@ struct Tcp {
 pub struct Syncer {
     handle: ActorHandle,
     key: String,
+    _discovery: Discovery,
+}
+
+/// An actor that syncs, found by the others on this machine: its address is listed in a folder
+/// while this lives, and every few seconds the actor is told of every address listed there
+/// (`<interface>.add-peer`) and nudged to reconnect (`<interface>.tick`). The default syncer uses
+/// it, and so can an app that syncs on its own (its own folder, so it only meets its own kind)
+pub struct Discovery {
     listed: Option<PathBuf>,
     ticker: tokio::task::JoinHandle<()>,
+}
+
+/// List `listen` in `dir` (none: list nowhere, only tick), and keep the actor connected
+pub fn discover(handle: ActorHandle, interface: &str, listen: String, dir: Option<PathBuf>) -> Result<Discovery, String> {
+    let listed = match &dir {
+        Some(dir) => {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let file = dir.join(listen.replace(':', "_"));
+            std::fs::write(&file, &listen).map_err(|e| format!("{}: {e}", file.display()))?;
+            Some(file)
+        }
+        None => None,
+    };
+    let interface = interface.to_string();
+    let ticker = tokio::spawn(async move {
+        loop {
+            if let Some(dir) = &dir {
+                for address in listed_peers(dir) {
+                    if address != listen {
+                        let _ = ntwk_host::call(&handle, &format!("{interface}.add-peer"), vec![Value::String(address)]).await;
+                    }
+                }
+            }
+            let _ = ntwk_host::call(&handle, &format!("{interface}.tick"), vec![]).await;
+            tokio::time::sleep(TICK).await;
+        }
+    });
+    Ok(Discovery { listed, ticker })
+}
+
+impl Drop for Discovery {
+    fn drop(&mut self) {
+        self.ticker.abort();
+        if let Some(f) = &self.listed {
+            let _ = std::fs::remove_file(f);
+        }
+    }
 }
 
 /// Spawn the syncer beside the host's node, and keep it connected
@@ -114,30 +159,8 @@ pub async fn start(host: &Host, opts: Options) -> Result<Syncer, String> {
     for p in &opts.peers {
         call(&handle, "add-peer", vec![Value::String(p.clone())]).await?;
     }
-    let listed = match &opts.peers_dir {
-        Some(dir) => {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            let file = dir.join(opts.listen.replace(':', "_"));
-            std::fs::write(&file, &opts.listen).map_err(|e| format!("{}: {e}", file.display()))?;
-            Some(file)
-        }
-        None => None,
-    };
-    let (h, dir, me) = (handle.clone(), opts.peers_dir.clone(), opts.listen.clone());
-    let ticker = tokio::spawn(async move {
-        loop {
-            if let Some(dir) = &dir {
-                for address in listed_peers(dir) {
-                    if address != me {
-                        let _ = call(&h, "add-peer", vec![Value::String(address)]).await;
-                    }
-                }
-            }
-            let _ = call(&h, "tick", vec![]).await;
-            tokio::time::sleep(TICK).await;
-        }
-    });
-    Ok(Syncer { handle, key, listed, ticker })
+    let discovery = discover(handle.clone(), "ntwk:sync/syncer", opts.listen.clone(), opts.peers_dir.clone())?;
+    Ok(Syncer { handle, key, _discovery: discovery })
 }
 
 fn listed_peers(dir: &std::path::Path) -> Vec<String> {
@@ -178,15 +201,6 @@ impl Syncer {
         match call(&self.handle, "status", vec![]).await? {
             Value::String(s) => Ok(s),
             other => Err(format!("status: {other:?}")),
-        }
-    }
-}
-
-impl Drop for Syncer {
-    fn drop(&mut self) {
-        self.ticker.abort();
-        if let Some(f) = &self.listed {
-            let _ = std::fs::remove_file(f);
         }
     }
 }
