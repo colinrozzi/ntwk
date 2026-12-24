@@ -1,0 +1,127 @@
+{
+  description = "ntwk: a network of signed events, and the node that keeps them";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+
+    flake-utils.url = "github:numtide/flake-utils";
+
+    # Only its source: ntwk's crates take theater-guest from ../theater by path.
+    # Build against a local checkout with --override-input theater path:../theater
+    theater = {
+      url = "github:colinrozzi/theater";
+      flake = false;
+    };
+  };
+
+  outputs = { nixpkgs, flake-utils, theater, ... }:
+    flake-utils.lib.eachDefaultSystem (system:
+      let
+        pkgs = nixpkgs.legacyPackages.${system};
+        inherit (pkgs) lib;
+
+        # Composes packages into actors (tools/compose.py). Its crate carries its Cargo.lock
+        packr = pkgs.rustPlatform.buildRustPackage rec {
+          pname = "packr";
+          version = "0.25.3";
+          src = pkgs.fetchCrate {
+            inherit pname version;
+            hash = "sha256-aQ8V76DJoh6VxJL0SkpsZseLL4owzi1elWJBApBa2zI=";
+          };
+          cargoHash = "sha256-4lhUvcug2+0Chm4Z0OwC1SeXc74Z99KVnjHw/Tp52E8=";
+          nativeBuildInputs = [ pkgs.pkg-config ];
+          buildInputs = [ pkgs.zstd ];
+          # its tests want wasm fixtures built outside the crate
+          doCheck = false;
+          meta.mainProgram = "packr";
+        };
+
+        # One wasm crate, built as build.sh does. `dir` is the crate, `files` the part of this repo
+        # it needs. The source is laid out as the path dependencies expect: ntwk/ beside theater/
+        wasm = { name, dir, files ? dir, lib-name }: pkgs.stdenv.mkDerivation (final: {
+          inherit name;
+          src = pkgs.runCommand "source" { } ''
+            mkdir $out
+            cp -r ${lib.fileset.toSource { root = ./.; fileset = files; }} $out/ntwk
+            ln -s ${theater} $out/theater
+          '';
+          crate = "ntwk/${lib.removePrefix "${toString ./.}/" (toString dir)}";
+          sourceRoot = "source/${final.crate}";
+          cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = dir + "/Cargo.lock"; };
+          nativeBuildInputs = with pkgs; [ cargo rustc lld rustPlatform.cargoSetupHook ];
+          # Built from the store, not from the unpacked copy: cargo hashes a path dependency's
+          # absolute path into its symbols, and the build folder's differs from build to build
+          buildPhase = ''
+            runHook preBuild
+            cargo build --release --offline --locked --target wasm32-unknown-unknown \
+              --manifest-path $src/$crate/Cargo.toml --target-dir target
+            runHook postBuild
+          '';
+          installPhase = ''
+            runHook preInstall
+            install -Dm644 target/wasm32-unknown-unknown/release/${lib-name}.wasm $out/${name}.wasm
+            runHook postInstall
+          '';
+          # the wasm as cargo made it
+          dontFixup = true;
+        });
+
+        ntwk-node = wasm {
+          name = "ntwk-node";
+          dir = ./node;
+          lib-name = "ntwk_node";
+        };
+        ntwk-sync = wasm {
+          name = "ntwk-sync";
+          dir = ./sync/package;
+          files = ./sync;
+          lib-name = "ntwk_sync_package";
+        };
+        ntwk-client = wasm {
+          name = "ntwk-client";
+          dir = ./client;
+          lib-name = "ntwk_client";
+        };
+        # the default syncer's entry, before composing: its name is the crate's, as compose.py puts
+        # component names in the actor
+        syncer-entry = wasm {
+          name = "ntwk_syncer_actor";
+          dir = ./syncer/actor;
+          lib-name = "ntwk_syncer_actor";
+        };
+        ntwk-syncer = pkgs.runCommand "ntwk-syncer"
+          { nativeBuildInputs = [ packr pkgs.binaryen pkgs.python3 ]; } ''
+          mkdir $out
+          python3 ${./tools/compose.py} -o $out/ntwk-syncer.wasm \
+            ${syncer-entry}/ntwk_syncer_actor.wasm \
+            ${ntwk-sync}/ntwk-sync.wasm ${ntwk-client}/ntwk-client.wasm
+        '';
+      in
+      {
+        packages = {
+          inherit packr ntwk-node ntwk-sync ntwk-client ntwk-syncer;
+
+          # all of build/*.wasm in one folder
+          default = pkgs.runCommand "ntwk" { } ''
+            mkdir $out
+            cp ${ntwk-node}/*.wasm ${ntwk-sync}/*.wasm ${ntwk-client}/*.wasm ${ntwk-syncer}/*.wasm $out
+          '';
+        };
+
+        # What build.sh needs, and the host crates' tests
+        devShells.default = pkgs.mkShell {
+          packages = [ packr ] ++ (with pkgs; [
+            cargo
+            rustc
+            clippy
+            rustfmt
+            lld
+            binaryen
+            python3
+            pkg-config
+          ]);
+          buildInputs = [ pkgs.openssl ] ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin pkgs.libiconv;
+          NTWK_DEV_SHELL = "1";
+        };
+      });
+}
