@@ -16,14 +16,11 @@ stored event, in order), and reads the log back when it starts.
 
 ## Build and test
 
-On macOS, where Theater's dev shell doesn't build today, nixpkgs' Rust does:
+In the repo's dev shell (`nix develop`):
 
 ```sh
-nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#lld -c \
-  cargo build --release --target wasm32-unknown-unknown
-
-cd host && nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#libiconv nixpkgs#pkg-config nixpkgs#openssl -c \
-  cargo test
+cargo build --release --target wasm32-unknown-unknown
+cd host && cargo test
 ```
 
 `host/` takes Theater from `../../theater` (a checkout beside this repo).

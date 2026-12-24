@@ -18,7 +18,7 @@ So far: the node, the sync library and default syncer, and `ntwk`, which runs a 
 ## Try it
 
 ```sh
-./build.sh                      # needs nix, and Theater checked out at ../theater
+./build.sh                      # needs nix, and Theater checked out at ../theater (see Building)
 cmd/target/release/ntwk up      # in one terminal: runs the node and the cli app
 
 ntwk new lobby                  # in another: start a chat
@@ -35,6 +35,32 @@ every other command hands its words to the cli actor through `up`'s socket. Ever
 `$NTWK_HOME`, or `~/.local/share/ntwk`.
 
 Apps live in their own repos and bring their own node through ntwk-host: ntwk-chat is the first.
+
+## Building
+
+Nix is all it needs:
+
+```sh
+nix build github:colinrozzi/ntwk    # the wasms, in result/: no checkout needed
+nix build                           # the same, from this checkout
+nix develop                         # a shell with Rust (and wasm32), lld, binaryen, python3, packr
+./build.sh                          # build/*.wasm and the ntwk binary; enters that shell by itself
+```
+
+`nix build` takes Theater from the flake's `theater` input, pinned in flake.lock. `build.sh` and cargo
+take it from `../theater`, so they need it checked out there. To `nix build` with a local Theater:
+
+```sh
+nix build --override-input theater path:../theater
+nix build --override-input theater "git+file:$(realpath ../theater)"    # only what git tracks
+```
+
+`path:` copies the whole folder into the store, `target/` and all: for a checkout you've built in,
+use `git+file:`.
+
+The two builds' wasms do the same but aren't the same bytes: cargo hashes the absolute path of a path
+dependency into its symbols, which reorders functions. `nix build` compiles from store paths, so its
+own output is the same each time.
 
 ## Packages
 
@@ -55,7 +81,35 @@ tools/compose.py -o my-actor.wasm my-entry.wasm build/ntwk-sync.wasm build/ntwk-
 
 Each import one package makes that another exports is linked (an import names a whole interface,
 so declare all of an interface you import, as its package's .pact does); the rest stay host
-imports. Needs `packr` 0.25 (build.sh installs it into tools/packr) and binaryen's `wasm-merge`.
+imports. Needs `packr` 0.25 and binaryen's `wasm-merge`: both are in the dev shell.
+
+### From another flake
+
+`packages.<system>.default` is a folder of all of `build/*.wasm`; `ntwk-node`, `ntwk-sync`,
+`ntwk-client` and `ntwk-syncer` are each a folder with just that one, and `packr` is the CLI that
+composes them.
+
+```nix
+{
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+  inputs.ntwk.url = "github:colinrozzi/ntwk";
+  # inputs.ntwk.inputs.theater.follows = "theater";    # if you have a theater input too
+
+  outputs = { nixpkgs, ntwk, ... }:
+    let
+      system = "aarch64-darwin";
+      pkgs = nixpkgs.legacyPackages.${system};
+      wasms = ntwk.packages.${system}.default;
+    in {
+      packages.${system}.default = pkgs.runCommand "my-actor"
+        { nativeBuildInputs = [ ntwk.packages.${system}.packr pkgs.binaryen pkgs.python3 ]; } ''
+        mkdir $out
+        python3 ${ntwk}/tools/compose.py -o $out/my-actor.wasm \
+          ${./my-entry.wasm} ${wasms}/ntwk-sync.wasm ${wasms}/ntwk-client.wasm
+      '';
+    };
+}
+```
 
 ## Syncing
 
