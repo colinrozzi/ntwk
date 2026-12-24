@@ -69,6 +69,8 @@
         ntwk-node = wasm {
           name = "ntwk-node";
           dir = ./node;
+          # not its docs and tests
+          files = lib.fileset.difference ./node (lib.fileset.unions [ ./node/README.md ./node/host ]);
           lib-name = "ntwk_node";
         };
         ntwk-sync = wasm {
