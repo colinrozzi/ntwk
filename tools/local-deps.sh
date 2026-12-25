@@ -62,9 +62,9 @@ off)
     echo "local-deps: off"
     ;;
 args)
-    # git+file, not path: only what git tracks, not target/ and all. Not when $NTWK_WASMS says
+    # git+file, not path: only what git tracks, not target/ and all. Not when $NTWK_LOCAL_WASMS says
     # which wasms to use
-    if is_on && [ -z "${NTWK_WASMS:-}" ] && grep -q '^\[patch."https://github.com/colinrozzi/ntwk"\]' $config; then
+    if is_on && [ -z "${NTWK_LOCAL_WASMS:-}" ] && grep -q '^\[patch."https://github.com/colinrozzi/ntwk"\]' $config; then
         echo "--override-input ntwk git+file:$(cd ../ntwk && pwd -P)"
     fi
     ;;
