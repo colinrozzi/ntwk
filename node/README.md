@@ -23,8 +23,6 @@ cargo build --release --target wasm32-unknown-unknown
 cd host && cargo test
 ```
 
-`host/` takes Theater from `../../theater` (a checkout beside this repo).
-
 ## Not yet
 
 - Grants: every caller may do everything (docs/CORE.md 7, question 6).

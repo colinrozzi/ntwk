@@ -10,12 +10,12 @@ description = "Run a Theater runtime with an ntwk node in it, for ntwk up and fo
 path = "src/lib.rs"
 
 [dependencies]
-theater = { path = "../../theater/crates/theater" }
-theater-native = { path = "../../theater/crates/theater-native" }
-theater-handler-self = { path = "../../theater/crates/theater-handler-self" }
-theater-handler-filesystem = { path = "../../theater/crates/theater-handler-filesystem" }
-theater-handler-message-server = { path = "../../theater/crates/theater-handler-message-server" }
-theater-handler-rpc = { path = "../../theater/crates/theater-handler-rpc" }
-theater-handler-keys = { path = "../../theater/crates/theater-handler-keys" }
-theater-handler-random = { path = "../../theater/crates/theater-handler-random" }
+theater = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-native = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-self = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-filesystem = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-message-server = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-rpc = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-keys = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-random = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 tokio = { version = "1", features = ["full"] }
