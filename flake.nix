@@ -5,16 +5,9 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
     flake-utils.url = "github:numtide/flake-utils";
-
-    # Only its source: ntwk's crates take theater-guest from ../theater by path.
-    # Build against a local checkout with --override-input theater path:../theater
-    theater = {
-      url = "github:colinrozzi/theater";
-      flake = false;
-    };
   };
 
-  outputs = { nixpkgs, flake-utils, theater, ... }:
+  outputs = { nixpkgs, flake-utils, ... }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
@@ -36,18 +29,24 @@
           meta.mainProgram = "packr";
         };
 
+        # tools/compose.py, with what it runs
+        ntwk-compose = pkgs.writeShellApplication {
+          name = "ntwk-compose";
+          runtimeInputs = [ packr pkgs.binaryen pkgs.python3 ];
+          text = "exec python3 ${./tools/compose.py} \"$@\"";
+        };
+
         # One wasm crate, built as build.sh does. `dir` is the crate, `files` the part of this repo
-        # it needs. The source is laid out as the path dependencies expect: ntwk/ beside theater/
+        # it needs. Theater comes by git, at the revision in the crate's Cargo.lock
         wasm = { name, dir, files ? dir, lib-name }: pkgs.stdenv.mkDerivation (final: {
           inherit name;
-          src = pkgs.runCommand "source" { } ''
-            mkdir $out
-            cp -r ${lib.fileset.toSource { root = ./.; fileset = files; }} $out/ntwk
-            ln -s ${theater} $out/theater
-          '';
-          crate = "ntwk/${lib.removePrefix "${toString ./.}/" (toString dir)}";
+          src = lib.fileset.toSource { root = ./.; fileset = files; };
+          crate = lib.removePrefix "${toString ./.}/" (toString dir);
           sourceRoot = "source/${final.crate}";
-          cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = dir + "/Cargo.lock"; };
+          cargoDeps = pkgs.rustPlatform.importCargoLock {
+            lockFile = dir + "/Cargo.lock";
+            allowBuiltinFetchGit = true;
+          };
           nativeBuildInputs = with pkgs; [ cargo rustc lld rustPlatform.cargoSetupHook ];
           # Built from the store, not from the unpacked copy: cargo hashes a path dependency's
           # absolute path into its symbols, and the build folder's differs from build to build
@@ -91,17 +90,16 @@
           dir = ./syncer/actor;
           lib-name = "ntwk_syncer_actor";
         };
-        ntwk-syncer = pkgs.runCommand "ntwk-syncer"
-          { nativeBuildInputs = [ packr pkgs.binaryen pkgs.python3 ]; } ''
+        ntwk-syncer = pkgs.runCommand "ntwk-syncer" { nativeBuildInputs = [ ntwk-compose ]; } ''
           mkdir $out
-          python3 ${./tools/compose.py} -o $out/ntwk-syncer.wasm \
+          ntwk-compose -o $out/ntwk-syncer.wasm \
             ${syncer-entry}/ntwk_syncer_actor.wasm \
             ${ntwk-sync}/ntwk-sync.wasm ${ntwk-client}/ntwk-client.wasm
         '';
       in
       {
         packages = {
-          inherit packr ntwk-node ntwk-sync ntwk-client ntwk-syncer;
+          inherit packr ntwk-compose ntwk-node ntwk-sync ntwk-client ntwk-syncer;
 
           # all of build/*.wasm in one folder
           default = pkgs.runCommand "ntwk" { } ''

@@ -11,7 +11,7 @@ path = "src/lib.rs"
 
 [dependencies]
 ntwk-host = { path = "../host" }
-theater-handler-tcp = { path = "../../theater/crates/theater-handler-tcp" }
+theater-handler-tcp = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 

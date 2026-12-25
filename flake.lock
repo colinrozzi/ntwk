@@ -37,8 +37,7 @@
     "root": {
       "inputs": {
         "flake-utils": "flake-utils",
-        "nixpkgs": "nixpkgs",
-        "theater": "theater"
+        "nixpkgs": "nixpkgs"
       }
     },
     "systems": {
@@ -53,22 +52,6 @@
       "original": {
         "owner": "nix-systems",
         "repo": "default",
-        "type": "github"
-      }
-    },
-    "theater": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1798141539,
-        "narHash": "sha256-vXq99MkylKPW7wIVV6HJiG5JUbut6/RtSickQ1BLRxA=",
-        "owner": "colinrozzi",
-        "repo": "theater",
-        "rev": "1366f732d3eb97506999f472a6a11aad567d0b5b",
-        "type": "github"
-      },
-      "original": {
-        "owner": "colinrozzi",
-        "repo": "theater",
         "type": "github"
       }
     }

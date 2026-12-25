@@ -18,7 +18,7 @@ So far: the node, the sync library and default syncer, and `ntwk`, which runs a 
 ## Try it
 
 ```sh
-./build.sh                      # needs nix, and Theater checked out at ../theater (see Building)
+./build.sh                      # needs nix, nothing else (see Building)
 cmd/target/release/ntwk up      # in one terminal: runs the node and the cli app
 
 ntwk new lobby                  # in another: start a chat
@@ -47,20 +47,30 @@ nix develop                         # a shell with Rust (and wasm32), lld, binar
 ./build.sh                          # build/*.wasm and the ntwk binary; enters that shell by itself
 ```
 
-`nix build` takes Theater from the flake's `theater` input, pinned in flake.lock. `build.sh` and cargo
-take it from `../theater`, so they need it checked out there. To `nix build` with a local Theater:
-
-```sh
-nix build --override-input theater path:../theater
-nix build --override-input theater "git+file:$(realpath ../theater)"    # only what git tracks
-```
-
-`path:` copies the whole folder into the store, `target/` and all: for a checkout you've built in,
-use `git+file:`.
+Theater's crates are git dependencies, all of them `git = "https://github.com/colinrozzi/theater",
+branch = "main"`, at the revision each crate's Cargo.lock pins; `nix build` fetches the same ones.
+Spell it the same way in any crate that uses ntwk's: to cargo, a different `branch` or `rev` is a
+different Theater, with types that don't match. `tools/update-deps.sh` takes the newest main in all
+of them.
 
 The two builds' wasms do the same but aren't the same bytes: cargo hashes the absolute path of a path
 dependency into its symbols, which reorders functions. `nix build` compiles from store paths, so its
 own output is the same each time.
+
+### With a local Theater
+
+To change Theater and ntwk together, with Theater checked out at `../theater`:
+
+```sh
+tools/local-deps.sh on          # cargo takes Theater's crates from ../theater
+./build.sh
+tools/local-deps.sh off         # back to the pinned ones
+```
+
+It writes a gitignored `.cargo/config.toml` with cargo's `[patch]`. While it's on, cargo rewrites the
+Cargo.locks without Theater's revision: don't commit them (`off` puts the committed ones back), and
+use `./build.sh`, not `nix build`, which can't see `../theater`. Cargo warns of patches a crate has
+no use for; that's fine.
 
 ## Packages
 
@@ -81,19 +91,19 @@ tools/compose.py -o my-actor.wasm my-entry.wasm build/ntwk-sync.wasm build/ntwk-
 
 Each import one package makes that another exports is linked (an import names a whole interface,
 so declare all of an interface you import, as its package's .pact does); the rest stay host
-imports. Needs `packr` 0.25 and binaryen's `wasm-merge`: both are in the dev shell.
+imports. Needs `packr` 0.25 and binaryen's `wasm-merge`: both are in the dev shell, and
+`nix run github:colinrozzi/ntwk#ntwk-compose -- -o ...` brings its own.
 
 ### From another flake
 
 `packages.<system>.default` is a folder of all of `build/*.wasm`; `ntwk-node`, `ntwk-sync`,
-`ntwk-client` and `ntwk-syncer` are each a folder with just that one, and `packr` is the CLI that
-composes them.
+`ntwk-client` and `ntwk-syncer` are each a folder with just that one, `ntwk-compose` is
+`tools/compose.py` as a command with all it needs, and `packr` is the CLI it uses.
 
 ```nix
 {
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
   inputs.ntwk.url = "github:colinrozzi/ntwk";
-  # inputs.ntwk.inputs.theater.follows = "theater";    # if you have a theater input too
 
   outputs = { nixpkgs, ntwk, ... }:
     let
@@ -102,14 +112,27 @@ composes them.
       wasms = ntwk.packages.${system}.default;
     in {
       packages.${system}.default = pkgs.runCommand "my-actor"
-        { nativeBuildInputs = [ ntwk.packages.${system}.packr pkgs.binaryen pkgs.python3 ]; } ''
+        { nativeBuildInputs = [ ntwk.packages.${system}.ntwk-compose ]; } ''
         mkdir $out
-        python3 ${ntwk}/tools/compose.py -o $out/my-actor.wasm \
+        ntwk-compose -o $out/my-actor.wasm \
           ${./my-entry.wasm} ${wasms}/ntwk-sync.wasm ${wasms}/ntwk-client.wasm
       '';
     };
 }
 ```
+
+### The host crates, from another repo
+
+An app's own host takes `ntwk-host` and `ntwk-syncer` from git. They embed the node's and the syncer's
+wasms, which git doesn't have, so building them needs `NTWK_WASMS` set to a folder with those: the
+flake's default package, at the same revision. An app's dev shell can set it:
+
+```nix
+NTWK_WASMS = "${ntwk.packages.${system}.default}";
+```
+
+In this checkout, without it, they take the wasms from `build/`. ntwk-agents and ntwk-chat do all this,
+and check that Cargo.lock and flake.lock pin the same ntwk.
 
 ## Syncing
 

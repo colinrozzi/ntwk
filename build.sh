@@ -2,16 +2,14 @@
 # Build ntwk: the node, the packages (ntwk-sync, ntwk-client), the actors composed of them (the
 # default syncer), the cli app, then the ntwk binary that embeds them.
 #
-# Needs nix; Theater (../theater) beside this repo. Runs in the flake's dev shell (nix develop), and
-# enters it by itself when started outside. Output: build/*.wasm (the node, the packages, the
-# composed actors: other apps link the packages from here) and cmd/target/release/ntwk
+# Needs nix. Runs in the flake's dev shell (nix develop), and enters it by itself when started
+# outside. Output: build/*.wasm (the node, the packages, the composed actors) and
+# cmd/target/release/ntwk
 set -eu
 cd "$(dirname "$0")"
 [ -n "${NTWK_DEV_SHELL:-}" ] || exec nix develop "$PWD" -c ./build.sh
+unset NTWK_WASMS # embed the wasms built here, even from an app's dev shell
 out=wasm32-unknown-unknown/release
-
-# ntwk-chat and ntwk-agents take packr from here
-[ -x tools/packr/bin/packr ] || { mkdir -p tools/packr/bin; ln -sf "$(command -v packr)" tools/packr/bin/packr; }
 
 # pack_types!(file = ...) doesn't tell cargo about its .pact file: touch so an edited one is read
 touch node/src/lib.rs cli/src/lib.rs syncer/actor/src/lib.rs sync/package/src/lib.rs client/src/lib.rs
