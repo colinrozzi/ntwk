@@ -1,5 +1,7 @@
-# the packr CLI, linked by build.sh
+# the packr CLI, linked by an older build.sh
 tools/packr/
 build/
 # nix build
 result
+# tools/local-deps.sh
+.cargo/
