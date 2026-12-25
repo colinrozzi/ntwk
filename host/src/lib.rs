@@ -35,12 +35,12 @@ use theater_handler_rpc::RpcHandler;
 use theater_handler_self::{SelfHandler, SelfHostConfig};
 use tokio::sync::{mpsc, oneshot};
 
-/// The node, built from ../node
-pub const NODE_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../node/target/wasm32-unknown-unknown/release/ntwk_node.wasm"));
+/// The node, built from ../node (build.rs finds it)
+pub const NODE_WASM: &[u8] = include_bytes!(env!("NTWK_WASM"));
 
-/// What a node runs with, for an app that spawns its node as a child: node/manifest.toml, its
-/// `{store}` to fill in. The runtime handler must hold [`NODE_WASM`] as the built-in `ntwk-node`
-pub const NODE_MANIFEST: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../node/manifest.toml"));
+/// What a node runs with, for an app that spawns its node as a child: node/manifest.toml (a
+/// link to it here, so it comes along when this crate is vendored), its `{store}` to fill in. The runtime handler must hold [`NODE_WASM`] as the built-in `ntwk-node`
+pub const NODE_MANIFEST: &str = include_str!("../node-manifest.toml");
 
 /// The key folder every host of mine shares: `$NTWK_KEYS`, or `~/.local/share/ntwk/keys`
 pub fn default_keys() -> PathBuf {
