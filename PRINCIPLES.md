@@ -105,21 +105,22 @@ events are signed by the node that produced them.
 
 **Why:** a producer with a bug is known by its key, and producers can be compared.
 
-**So:** an event's core is its ntwk, its author, its parents and its body, and nothing else
-that could change: that goes in the body. Keys and ids name their own algorithm. A parent can
-be in any ntwk, and its line doesn't say which; a state machine's output names the input events
-it came from as its parents.
+**So:** an event's core is a first line `evt 1` (its type and version), its ntwk, its author, its
+parents and its body, and nothing else that could change: that goes in the body. Keys and ids
+name their own algorithm. The ntwk stays a line of its own, because a node files an event without
+its history. A parent can be in any ntwk, and its line doesn't say which; a state machine's output
+names the input events it came from as its parents.
+
+An event has no ntwk line if and only if it has no parents: that's a genesis. The signature is over
+`evt-sig <id>`, not the bare id, so it can't be taken to mean something else by that id.
 
 A node admits an event without holding its parents. It checks what the event alone shows: that
 it's well formed, its id is the hash of its bytes, and its signature is its author's. Whether
 parents exist, depth, order and heads are the reader's job, because what counts as complete is
 something only the application knows.
 
-Still open: whether the ntwk stays a line of its own in the core, or is derived from an event's
-history (question 2 in the proposal).
-
 The code and the principles above still say "state machine" for both.
-[docs/proposals/NTWKS.md](docs/proposals/NTWKS.md) proposes the event's format, and why.
+[docs/proposals/NTWKS.md](docs/proposals/NTWKS.md) has the event's format, and why.
 
 *Decided 2026-12-26 (ticket t-4878dc0f06ad).*
 
