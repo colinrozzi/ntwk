@@ -2,6 +2,8 @@
 
 A network of signed events, grouped into state machines, and the node that keeps them.
 
+**[PRINCIPLES.md](PRINCIPLES.md)** holds the decisions that shape this project, with the reason for each. Read it before changing how things work.
+
 The core is small on purpose. A **node** is a store: it checks an event's signature and id, keeps
 it, and tells its clients each time it stores one. Everything else is outside it:
 

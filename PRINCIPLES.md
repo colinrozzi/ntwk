@@ -1,0 +1,116 @@
+# Principles
+
+The decisions that shape ntwk, with the reason for each, so they don't have to be found
+again. Judge a change by these. When a change makes a new decision of this kind, add it
+here in the same PR. The full design, and the reasoning at length, is in
+[docs/CORE.md](docs/CORE.md); this file is the short list.
+
+Each one says what was decided, why, what it means in practice, and where it was decided.
+
+## The node is only a store
+
+A node checks an event's signature and id, stores it, and tells whoever is watching. It
+never reads an event's body, computes state, or decides what to sync.
+
+**Why:** a core small enough to hold in your head. field-node grew entries, gates, doors,
+forwarders and scope indexes, and running one meant meeting all of them (CORE.md 1).
+
+**So:** anything that depends on what an event *means* belongs in an app, never in the
+node. Only actors inside Theater talk to a node.
+
+*Decided 2026-12-20 and 2026-12-21 (CORE.md 3.3, 3.8).*
+
+## Apps compute state
+
+A state machine's state is whatever its app computes from its events. The node holds the
+events and nothing derived from them.
+
+**Why:** state machines want different things, and only their app knows what. It's also
+what Theater does with an actor's state: the log is the record, and state is rebuilt from
+it.
+
+*Decided 2026-12-20 (CORE.md 3).*
+
+## Order comes from ancestry alone
+
+An event's core is its author, its state machine and its parents. There is no arrival
+order. Two nodes that hold the same events must reach the same state, whatever order the
+events came in.
+
+**Why:** arrival order differs from machine to machine, so state that depends on it can't
+be agreed on.
+
+**So:** a rule may depend on an event's past (its ancestors), never on when it arrived.
+Consensus is opt-in, for the state machines that need it.
+
+*Decided 2026-12-20 (CORE.md 3.4, 3.6).*
+
+## A state machine is named by its genesis
+
+A state machine's id is its genesis event's id. The genesis says what the state machine is,
+including how it syncs.
+
+*Decided 2026-12-20 (CORE.md 3.2, 5.1).*
+
+## Syncing is a role apps play
+
+The sync protocol is a library with no I/O (`sync/`). An app drives it with its own policy.
+The default syncer (`syncer/`) is one app among others, there so `ntwk up` works out of
+the box.
+
+**Why:** a chat, a consensus state machine, a big archive and a private group each want
+something different from sync. Growing one central syncer's rule language (nesting, scopes)
+to cover them all was rejected: it's the argument *against* a central syncer.
+
+**So:** when one state machine needs a different kind of sync, it gets its own syncer, not
+a new option in the default one.
+
+*Decided 2026-12-22 (CORE.md 5.1).*
+
+## Reusable parts are packr packages
+
+Shared pieces (`ntwk-sync`, `ntwk-client`) are packr packages, composed into actors. An
+actor is an entry, which owns Theater's callbacks, plus packages.
+
+*Decided 2026-12-22.*
+
+## Apps own their lifecycle, and every front end has its own node
+
+There is no `ntwk app` command: the `ntwk` CLI runs a node, syncs and debugs. Each front end,
+web or CLI, starts its own node and core, and they sync with each other. A front end calls
+its app's core, never the node.
+
+*Decided 2026-12-22.*
+
+## Long-lived apps run in Theater, under keeper
+
+Long-lived apps run natively in Theater, under one keeper runtime per machine, a root actor
+that starts app roots from a list of packages and starts a dead one again from `init`. They
+don't run as processes, or under `ntwk up`.
+
+*Decided 2026-12-24.*
+
+## Names
+
+Inside ntwk's world, drop the `ntwk-` prefix: in prose, packages, actors and state machine
+kinds (`tickets-rules`, `agent-core`). Keep it on global names: repos, binaries and crates.
+
+*Decided 2026-12-24.*
+
+## Where it's going: install, don't build
+
+Checking out the repos and building is fine while ntwk is early, but it isn't how people
+should get it. Apps are platform-independent wasm, shipped once as packr packages that any
+keeper can run. Host binaries come from `nix profile install` with a binary cache, or as
+prebuilt release binaries.
+
+**So:** when a change makes setting up a machine need a checkout, say so in its PR.
+
+*Decided 2026-12-24.*
+
+## Where it's going: front ends are actors
+
+Front ends start as pages served by actors. The long-term goal is a whole Theater node in
+the browser, so a front end is an actor too (Theater ticket t-00d276).
+
+*Decided 2026-12-25.*
