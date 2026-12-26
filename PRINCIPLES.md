@@ -118,9 +118,8 @@ something only the application knows.
 Still open: whether the ntwk stays a line of its own in the core, or is derived from an event's
 history (question 2 in the proposal).
 
-The code and the principles above still say "state machine" for both;
-[docs/proposals/NTWKS.md](docs/proposals/NTWKS.md) proposes the details and what would replace
-them.
+The code and the principles above still say "state machine" for both.
+[docs/proposals/NTWKS.md](docs/proposals/NTWKS.md) proposes the event's format, and why.
 
 *Decided 2026-12-26 (ticket t-4878dc0f06ad).*
 
