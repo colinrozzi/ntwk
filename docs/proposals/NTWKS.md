@@ -13,7 +13,7 @@ another, whose events are signed by the node that ran it.
 algorithm. **Decided later the same day:** a parent can be in any ntwk, with nothing on its line to
 say which; and a node admits an event without holding its parents, checking only what the event
 alone shows. **Proposed by Colin since, weighed in 1.3:** a first line `evt 1`. Everything else here
-is my proposal. The choices I'm least sure Colin would make the same way are the questions in
+is my proposal. Whether the `ntwk` line stays is open again (question 10). The choices I'm least sure Colin would make the same way are the questions in
 section 10.
 
 ## 1. The event
@@ -50,6 +50,11 @@ Two more things show in the event alone, so a node checks them:
 
 That at least one parent is *in its own ntwk* is a rule for writers, which readers check. A node
 can't.
+
+**The `ntwk` line is a routing claim.** It says where the event is to be stored, listed and synced,
+and the author signs it, but the node doesn't check that it's true. A state machine may: once it has
+the event's history, it can reject one that doesn't descend from the genesis its line names. Whether
+the line should be there at all is open (question 10).
 
 ### 1.2 The id and the signature
 
@@ -700,3 +705,25 @@ is only a store" and "Apps compute state" stand. This PR adds only what's decide
 8. **Migrate tickets and agents, or start again?** I'd migrate, as every author's key is still in
    reach. Is the second runner's machine one of yours that's still up?
 9. **One ntwk for all of a person's agents**, or one per agent? I'd say one (6.3).
+10. **Does the `ntwk` line stay, or is an event's ntwk derived from its history?** Colin is tempted
+    to remove it, and isn't convinced either way. This note is written with it.
+
+    *For removing it:* the parents already say it. An event belongs to the ntwk whose genesis it
+    descends from, so the line repeats what the history shows, and can contradict it: a well-signed
+    event can claim a ntwk it doesn't descend from. Without it there's nothing to contradict, the
+    core has one line fewer, and each event is 77 bytes smaller.
+
+    *For keeping it* (the coordinator's case):
+    - The node checks only what the event alone shows, and may not hold its parents. Without the
+      line, it couldn't say which ntwk an event is in until the whole history had come.
+    - Sync needs the ntwk from the event alone: to route it, and to keep a private ntwk from peers
+      who aren't in it.
+    - Parents cross ntwks, so an event can descend from two geneses. History alone doesn't say which
+      is its own.
+
+    *If it stays,* it's a routing claim, as in 1.1: state machines may verify it by ancestry, and
+    reject events whose line doesn't match.
+
+    *If it goes,* three things need another answer: a rule for which genesis counts, how a node
+    lists and syncs an event whose history it lacks, and how `parent` lines to other ntwks are told
+    apart (4.3), which would then need `cites` or something like it.
