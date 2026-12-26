@@ -97,6 +97,21 @@ kinds (`tickets-rules`, `agent-core`). Keep it on global names: repos, binaries 
 
 *Decided 2026-12-24.*
 
+## Where it's going: events belong to a ntwk, and state machines are outside it
+
+A ntwk is data: a signed, content-addressed network of events, and sync lives in it. An event is
+in one ntwk. A state machine is outside the network: it takes one ntwk in and produces another, whose
+events are signed by the node that produced them.
+
+**Why:** a producer with a bug is known by its key, and producers can be compared.
+
+**So:** an event's core is its ntwk, its author, its parents and its body, and nothing else that could
+change: that goes in the body. Keys and ids name their own algorithm. The code and the principles above still
+say "state machine" for both; [docs/proposals/NTWKS.md](docs/proposals/NTWKS.md) proposes the details
+and what would replace them.
+
+*Decided 2026-12-26 (ticket t-4878dc0f06ad).*
+
 ## Where it's going: install, don't build
 
 Checking out the repos and building is fine while ntwk is early, but it isn't how people
