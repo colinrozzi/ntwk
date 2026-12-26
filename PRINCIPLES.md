@@ -105,10 +105,19 @@ events are signed by the node that produced them.
 
 **Why:** a producer with a bug is known by its key, and producers can be compared.
 
-**So:** an event's core is its ntwk, its author, its parents and its body, and nothing else that could
-change: that goes in the body. Keys and ids name their own algorithm. The code and the principles above still
-say "state machine" for both; [docs/proposals/NTWKS.md](docs/proposals/NTWKS.md) proposes the details
-and what would replace them.
+**So:** an event's core is its ntwk, its author, its parents and its body, and nothing else
+that could change: that goes in the body. Keys and ids name their own algorithm. A parent can
+be in any ntwk, and its line doesn't say which; a state machine's output names the input events
+it came from as its parents.
+
+A node admits an event without holding its parents. It checks what the event alone shows: that
+it's well formed, its id is the hash of its bytes, and its signature is its author's. Whether
+parents exist, depth, order and heads are the reader's job, because what counts as complete is
+something only the application knows.
+
+The code and the principles above still say "state machine" for both;
+[docs/proposals/NTWKS.md](docs/proposals/NTWKS.md) proposes the details and what would replace
+them.
 
 *Decided 2026-12-26 (ticket t-4878dc0f06ad).*
 
