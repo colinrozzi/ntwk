@@ -91,7 +91,8 @@
         ntwk-client = wasm {
           name = "ntwk-client";
           dir = ./client;
-          files = lib.fileset.union event ./client;
+          # not its tests
+          files = lib.fileset.union event (lib.fileset.difference ./client ./client/host);
           lib-name = "ntwk_client";
         };
         # the default syncer's entry, before composing: its name is the crate's, as compose.py puts

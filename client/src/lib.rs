@@ -10,7 +10,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
-use ntwk_event::{encode, id_of, key_from_hex, parse, to_sign, vouch, Event};
+use ntwk_event::{accept, accepting, encode, id_of, key_from_hex, parse, to_sign, vouch, Event};
 use packr_guest::{export, import, pack_types, Value, ValueType};
 use theater_guest::StateCell;
 
@@ -250,6 +250,75 @@ fn node_key_of() -> Result<(String, String), String> {
     }
 }
 
+// ── accepting ntwks ─────────────────────────────────────────────────────────
+
+/// An accepting ntwk of this node's (docs/ACCEPTING.md)
+struct Output {
+    id: String,
+    /// the node's key: its name, and its public half
+    key: (String, String),
+    /// the events accepted, and their accepts
+    accepts: BTreeMap<String, String>,
+    /// events the node may lack, in order: their ids and texts
+    unwritten: Vec<(String, Vec<u8>)>,
+}
+
+/// By the input and the rules
+static OUTPUTS: StateCell<BTreeMap<(String, String), Output>> = StateCell::new();
+
+/// This node's accepting ntwk of this input by these rules, which follows from those: so it needn't be
+/// written to have an id
+fn with_output<T>(input: &str, rules: &str, f: impl FnOnce(&mut Output) -> T) -> Result<T, String> {
+    if !OUTPUTS.is_set() {
+        OUTPUTS.set(BTreeMap::new());
+    }
+    let of = (input.to_string(), rules.to_string());
+    if !OUTPUTS.with(|o| o.contains_key(&of)) {
+        // the node's key is the same as long as it runs, and this asks it once for all of them
+        let key = match OUTPUTS.with(|o| o.values().next().map(|o| o.key.clone())) {
+            Some(key) => key,
+            None => node_key_of()?,
+        };
+        let genesis = accepting(&key.1, input, rules).map_err(|r| r.to_string())?;
+        let id = id_of(&genesis);
+        OUTPUTS.with_mut(|o| o.insert(of.clone(), Output { id: id.clone(), key, accepts: BTreeMap::new(), unwritten: vec![(id, genesis)] }));
+    }
+    Ok(OUTPUTS.with_mut(|o| f(o.get_mut(&of).unwrap())))
+}
+
+impl Output {
+    /// Work out the accept of an event, to be written
+    fn accept(&mut self, event: &str, follows: &[String]) -> Result<(), String> {
+        if self.accepts.contains_key(event) {
+            return Ok(());
+        }
+        let after = follows.iter().map(|f| self.accepts.get(f).cloned().ok_or_else(|| format!("{} follows {}, which wasn't accepted", event, f)));
+        let text = accept(&self.key.1, &self.id, event, &after.collect::<Result<Vec<_>, _>>()?).map_err(|r| r.to_string())?;
+        let id = id_of(&text);
+        self.accepts.insert(event.to_string(), id.clone());
+        self.unwritten.push((id, text));
+        Ok(())
+    }
+}
+
+/// Write what the node lacks of an output
+fn write_output(input: &str, rules: &str) -> Result<(), String> {
+    loop {
+        let (key, batch) = with_output(input, rules, |o| (o.key.0.clone(), o.unwritten.iter().take(64).cloned().collect::<Vec<_>>()))?;
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<String> = batch.iter().map(|(id, _)| id.clone()).collect();
+        let Value::List { items: held, .. } = node("has", vec![strings(&ids)])? else { return Err("has: not a list".to_string()) };
+        for ((_, text), held) in batch.iter().zip(held) {
+            if !matches!(held, Value::Bool(true)) {
+                admit_file(&sign(&key, text)?)?;
+            }
+            with_output(input, rules, |o| o.unwritten.remove(0))?;
+        }
+    }
+}
+
 // ── exports ─────────────────────────────────────────────────────────────────
 
 #[export(name = "ntwk:client/node.use")]
@@ -332,6 +401,28 @@ fn vouch_export(person: String) -> Value {
         Ok(bytes(&file))
     })();
     answer(r, ValueType::List(Box::new(ValueType::U8)))
+}
+
+#[export(name = "ntwk:client/accepting.accept")]
+fn accept_export(input: String, rules: String, events: Value) -> Value {
+    let texts = |v: Option<&Value>| match v {
+        Some(Value::List { items, .. }) => items.iter().filter_map(|x| if let Value::String(x) = x { Some(x.clone()) } else { None }).collect(),
+        _ => Vec::new(),
+    };
+    string((|| {
+        let Value::List { items, .. } = &events else { return Err("accept: wants a list of events".to_string()) };
+        for e in items {
+            let Some(Value::String(event)) = field(e, "event") else { return Err("accept: an event has an id".to_string()) };
+            with_output(&input, &rules, |o| o.accept(event, &texts(field(e, "follows"))))??;
+        }
+        write_output(&input, &rules)?;
+        with_output(&input, &rules, |o| o.id.clone())
+    })().map_err(|e| format!("accepting: {}", e)))
+}
+
+#[export(name = "ntwk:client/accepting.output")]
+fn output(input: String, rules: String) -> Value {
+    string(with_output(&input, &rules, |o| o.id.clone()).map_err(|e| format!("accepting: {}", e)))
 }
 
 #[export(name = "ntwk:client/events.read")]

@@ -1,0 +1,20 @@
+[package]
+name = "ntwk-client-host-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Runs the ntwk-client package against a node, on a real Theater runtime"
+
+[workspace]
+
+[dev-dependencies]
+theater = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-native = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-self = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-filesystem = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-message-server = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-keys = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-rpc = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+ntwk-event = { path = "../../event" }
+tokio = { version = "1", features = ["full"] }
+tempfile = "3"
