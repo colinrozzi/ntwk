@@ -124,6 +124,32 @@ The code and the principles above still say "state machine" for both.
 
 *Decided 2026-12-26 (ticket t-4878dc0f06ad).*
 
+## Where it's going: state machines are pure, reduce variety, and always write a ntwk
+
+A state machine is a pure function of its input ntwk: anyone holding the same events gets the same
+result. It reduces variety, in Ashby's sense: it takes in many events and keeps fewer, only the
+distinctions its readers need. Authors are the only source of variety. Anything the events don't
+determine (a time, an order of arrival, the world, a judgment) enters only as an author's signed
+event.
+
+Every state machine reads one ntwk and writes another, even one that only filters. A filter writes
+an accepting ntwk: each of its events names the input event it accepts as a parent, so the input
+keeps its author's signature, and the output is a ntwk like any other, for the next state machine
+to read.
+
+**Why:** we never want to build something with non-determinism built in. And input to output, ntwk
+to ntwk, is the model to build towards, though writing every output is wasteful.
+
+**So:** a chat is an input ntwk, where any signed event can arrive, and an accepting ntwk of its
+valid posts. Each producer writes its own output ntwk, so producers need keys of their own.
+
+Parenthood is the only order, in the output as in the input. An accept's parents are the event it
+accepts and the accepts of that event's parents. Where a parent was rejected, they're the accepts of
+its nearest accepted ancestors, or the output's genesis if there are none. So every producer's output
+has the same shape, the valid part of the input's graph, whatever order the events arrived in.
+
+*Decided 2026-12-26 (ticket t-4878dc0f06ad).*
+
 ## Where it's going: install, don't build
 
 Checking out the repos and building is fine while ntwk is early, but it isn't how people
