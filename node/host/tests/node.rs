@@ -1,5 +1,5 @@
-//! The ntwk node on a real Theater runtime: admission and refusals, reads, paging, watch, and a
-//! restart. The events are written out here by hand, not by ntwk-event, to check it too.
+//! The ntwk node on a real Theater runtime: admission and refusals, reads, paging, watch, a
+//! restart, and its key. The events are written out here by hand, not by ntwk-event, to check it too.
 //!
 //! Build the node first: `cd node && cargo build --release --target wasm32-unknown-unknown`.
 
@@ -18,6 +18,7 @@ use theater::messages::{default_init_state, ActorMessage, TheaterCommand};
 use theater::pack_bridge::{Value, ValueType};
 use theater::utils::ResourceCache;
 use theater_handler_filesystem::FileSystemHandler;
+use theater_handler_keys::{KeysHandler, KeysHandlerConfig};
 use theater_handler_message_server::{MessageRouter, MessageServerHandler};
 use theater_handler_self::{SelfHandler, SelfHostConfig};
 use tokio::sync::{mpsc, oneshot};
@@ -36,7 +37,13 @@ struct Node {
     handle: ActorHandle,
 }
 
+/// A node in this folder, with a key folder of its own
 async fn start(root: &Path, router: MessageRouter) -> Node {
+    start_with(root, router, &root.join("keys"), &["ntwk-node-*"]).await
+}
+
+/// A node in this folder, with this key folder and these keys of it
+async fn start_with(root: &Path, router: MessageRouter, keys: &Path, grant: &[&str]) -> Node {
     let (tx, rx) = mpsc::unbounded_channel::<TheaterCommand>();
     let mut registry = HandlerRegistry::new();
     registry.register(SelfHandler::new(SelfHostConfig {}, tx.clone(), None));
@@ -45,6 +52,7 @@ async fn start(root: &Path, router: MessageRouter) -> Node {
         None,
     ));
     registry.register(MessageServerHandler::new(None, router));
+    registry.register(KeysHandler::new(KeysHandlerConfig { dir: Some(keys.to_path_buf()) }));
     let tx_rt = tx.clone();
     tokio::spawn(async move {
         let mut rt = theater::theater_runtime::TheaterRuntime::new(
@@ -75,6 +83,7 @@ async fn start(root: &Path, router: MessageRouter) -> Node {
                 FileSystemHandlerConfig { path: Some(root.to_path_buf()), new_dir: None, allowed_commands: None },
             ),
             HandlerConfig::unit("message-server"),
+            HandlerConfig::new("keys", std::collections::BTreeMap::from([("keys", grant)])),
         ],
     };
     let (s_tx, s_rx) = oneshot::channel();
@@ -541,4 +550,55 @@ async fn watch_resumes_then_follows() {
     quiet(&mut rx).await;
     assert_eq!(next_note(&mut rx2).await.1.len(), 1);
     let _ = w2;
+}
+
+/// (name, key)
+async fn key_of(n: &Node) -> Result<(String, String), String> {
+    n.call("key", vec![]).await.map(|k| (string(field(&k, "name")), string(field(&k, "key"))))
+}
+
+/// A node makes a key on its first start and has it from then on; another node beside it, with the
+/// same key folder, has another
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_has_a_key_of_its_own() {
+    let (a, b, keys) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let up = |root: &Path| {
+        let root = root.to_path_buf();
+        let keys = keys.path().to_path_buf();
+        async move { key_of(&start_with(&root, MessageRouter::new(), &keys, &["ntwk-node-*"]).await).await.unwrap() }
+    };
+    let (first, other) = (up(a.path()).await, up(b.path()).await);
+    assert_ne!(first.0, other.0);
+    assert_ne!(first.1, other.1);
+    assert_eq!(up(a.path()).await, first, "the same folder, the same key");
+
+    // the key it answers is the one the keys handler signs with by that name
+    let seed = std::fs::read_to_string(keys.path().join(format!("{}.key", first.0))).unwrap();
+    let seed: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&seed.trim()[2 * i..2 * i + 2], 16).unwrap()).collect();
+    assert_eq!(author(&SigningKey::from_bytes(&seed.try_into().unwrap())), first.1);
+    // and its folder has only the name
+    assert_eq!(std::fs::read_to_string(a.path().join("key")).unwrap().trim(), first.0);
+}
+
+/// A node whose key is gone says so and makes no other, and one with no grant has none. Both still
+/// store
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_without_its_key_says_so_and_stores() {
+    let (root, keys) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let grant = ["ntwk-node-*"];
+    let (name, _) = key_of(&start_with(root.path(), MessageRouter::new(), keys.path(), &grant).await).await.unwrap();
+    std::fs::remove_file(keys.path().join(format!("{name}.key"))).unwrap();
+
+    let n = start_with(root.path(), MessageRouter::new(), keys.path(), &grant).await;
+    let e = key_of(&n).await.unwrap_err();
+    assert!(case(&e) == "failed" && e.contains(&name) && e.contains("put it back"), "{e}");
+    assert_eq!(std::fs::read_dir(keys.path()).unwrap().count(), 0, "no new key");
+    n.admit(&event(&key(1), None, &[], "stored all the same")).await.unwrap();
+    assert_eq!(n.head().await, 1);
+
+    let ungranted = tempfile::tempdir().unwrap();
+    let n = start_with(ungranted.path(), MessageRouter::new(), keys.path(), &[]).await;
+    let e = key_of(&n).await.unwrap_err();
+    assert!(e.contains("not granted"), "{e}");
+    n.admit(&event(&key(1), None, &[], "and here")).await.unwrap();
 }

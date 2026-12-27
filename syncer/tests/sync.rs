@@ -3,19 +3,28 @@
 //!
 //! Build the node and the syncer first (../build.sh).
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ed25519_dalek::{Signer, SigningKey};
+use ntwk_host::theater::actor::ActorHandle;
+use ntwk_host::theater::config::actor_manifest::{HandlerConfig, ManifestConfig};
+use ntwk_host::theater::messages::{default_init_state, TheaterCommand};
 use ntwk_host::theater::pack_bridge::{Value, ValueType};
 use ntwk_host::Host;
 use ntwk_syncer::{Options, Syncer};
 use sha2::{Digest, Sha256};
+use tokio::sync::{mpsc, oneshot};
+
+/// Every node here has a syncer, which stores its vouch for the node as it starts: one event each,
+/// that syncs like any other
+const VOUCH: u64 = 1;
 
 struct Peer {
     host: Host,
     syncer: Syncer,
     listen: String,
-    _home: tempfile::TempDir,
+    home: Arc<tempfile::TempDir>,
 }
 
 /// A host with a node and a syncer that syncs everything with my own nodes, its keys in `keys`
@@ -25,12 +34,16 @@ async fn peer(keys: &std::path::Path) -> Peer {
 
 /// A host with a node and a syncer, its keys in `keys`
 async fn peer_with(keys: &std::path::Path, everything: bool) -> Peer {
-    let home = tempfile::tempdir().unwrap();
+    peer_in(Arc::new(tempfile::tempdir().unwrap()), keys, everything).await
+}
+
+/// [`peer_with`], in this folder
+async fn peer_in(home: Arc<tempfile::TempDir>, keys: &std::path::Path, everything: bool) -> Peer {
     let listen = ntwk_syncer::free_address().unwrap();
     let host = ntwk_host::Builder::with_keys(home.path(), keys).handler(ntwk_syncer::tcp_template(vec![listen.clone()])).start().await.unwrap();
     let opts = Options { listen: listen.clone(), peers_dir: None, peers: Vec::new(), everything, sync: Vec::new() };
     let syncer = ntwk_syncer::start(&host, opts).await.unwrap();
-    Peer { host, syncer, listen, _home: home }
+    Peer { host, syncer, listen, home }
 }
 
 // ── events ──────────────────────────────────────────────────────────────────
@@ -109,7 +122,8 @@ async fn until_all_hold(peers: &[&Peer], n: u64) {
 async fn two_nodes_reconcile_then_push() {
     let keys = tempfile::tempdir().unwrap();
     let (a, b) = (peer(keys.path()).await, peer(keys.path()).await);
-    assert_eq!(a.syncer.key(), b.syncer.key(), "one key folder, one node key");
+    assert_eq!(a.syncer.key(), b.syncer.key(), "one key folder, one person");
+    assert_ne!(a.host.node_key().await.unwrap(), b.host.node_key().await.unwrap(), "each node its own key");
 
     let colin = SigningKey::from_bytes(&[1; 32]);
     let lobby = event(&colin, None, "kind chat\nname lobby\n");
@@ -127,19 +141,19 @@ async fn two_nodes_reconcile_then_push() {
         }
         ids.push(ev.0);
     }
-    assert_eq!((a.head().await, b.head().await), (71, 71));
+    assert_eq!((a.head().await, b.head().await), (71 + VOUCH, 71 + VOUCH));
 
     a.syncer.add_peer(&b.listen).await.unwrap();
-    until_all_hold(&[&a, &b], 121).await;
+    until_all_hold(&[&a, &b], 121 + 2 * VOUCH).await;
     assert!(a.has(&ids).await.iter().all(|&h| h) && b.has(&ids).await.iter().all(|&h| h));
 
     // live, both ways
     let from_b = event(&colin, Some(&lobby.0), "pushed from b");
     b.admit(&from_b).await;
-    until_all_hold(&[&a, &b], 122).await;
+    until_all_hold(&[&a, &b], 122 + 2 * VOUCH).await;
     let from_a = event(&colin, Some(&lobby.0), "pushed from a");
     a.admit(&from_a).await;
-    until_all_hold(&[&a, &b], 123).await;
+    until_all_hold(&[&a, &b], 123 + 2 * VOUCH).await;
 }
 
 /// Three nodes in a line, a - b - c: an event made at a reaches c through b
@@ -152,9 +166,9 @@ async fn an_event_crosses_a_node_in_between() {
     let k = SigningKey::from_bytes(&[2; 32]);
     let g = event(&k, None, "kind chat\nname line\n");
     a.admit(&g).await;
-    until_all_hold(&[&a, &b, &c], 1).await;
+    until_all_hold(&[&a, &b, &c], 1 + 3 * VOUCH).await;
     c.admit(&event(&k, Some(&g.0), "back the other way")).await;
-    until_all_hold(&[&a, &b, &c], 2).await;
+    until_all_hold(&[&a, &b, &c], 2 + 3 * VOUCH).await;
 }
 
 /// Someone else's node: it syncs nothing with mine until we both name a machine to sync with each
@@ -174,22 +188,22 @@ async fn another_key_syncs_only_the_machine_shared_with_it() {
 
     other.syncer.add_peer(&a.listen).await.unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(other.head().await, 0, "a key no rule names gets nothing");
+    assert_eq!(other.head().await, VOUCH, "a key no rule names gets nothing");
 
     a.syncer.sync(&shared.0, &[other.syncer.key().to_string()]).await.unwrap();
     other.syncer.sync(&shared.0, &[a.syncer.key().to_string()]).await.unwrap();
     // the other node reconnects on its next tick, and takes the shared machine only
-    until_all_hold(&[&other], 2).await;
+    until_all_hold(&[&other], 2 + VOUCH).await;
     assert_eq!(other.has(&[shared.0.clone(), private.0.clone()]).await, vec![true, false]);
 
     // live: the shared machine's new events reach it, the private one's don't
     a.admit(&event(&k, Some(&private.0), "still private")).await;
     let live = event(&k, Some(&shared.0), "live in shared");
     a.admit(&live).await;
-    until_all_hold(&[&other], 3).await;
+    until_all_hold(&[&other], 3 + VOUCH).await;
     assert_eq!(other.has(&[live.0.clone()]).await, vec![true]);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(other.head().await, 3);
+    assert_eq!(other.head().await, 3 + VOUCH);
 }
 
 /// My own nodes, not syncing everything: only the machine both name
@@ -203,11 +217,102 @@ async fn my_nodes_can_sync_just_one_machine() {
     a.admit(&y).await;
     a.syncer.add_peer(&b.listen).await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(b.head().await, 0, "nothing named, nothing synced");
+    assert_eq!(b.head().await, VOUCH, "nothing named, nothing synced");
 
     // b joins x: it has none of x's events yet
     a.syncer.sync(&x.0, &[]).await.unwrap();
     b.syncer.sync(&x.0, &[]).await.unwrap();
-    until_all_hold(&[&b], 1).await;
+    until_all_hold(&[&b], 1 + VOUCH).await;
     assert_eq!(b.has(&[x.0.clone(), y.0.clone()]).await, vec![true, false]);
+}
+
+/// The id of a person's vouch for a node, as anyone who knows both keys can work it out
+fn vouch_id(person: &str, node: &str) -> String {
+    let body = format!("kind node\nkey {node}\n");
+    let t = format!("evt 1\nauthor ed25519:{person}\nbody {}\n{body}", body.len());
+    format!("sha256:{}", hex(&Sha256::digest(t.as_bytes())))
+}
+
+/// Each node's vouch is in its store, reaches my other nodes, and is one event however often the node
+/// starts. My other node can tell whose each of them is; someone else's isn't mine
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn my_nodes_learn_of_each_other_by_their_vouches() {
+    let (mine, theirs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, other) = (peer(mine.path()).await, peer(mine.path()).await, peer(theirs.path()).await);
+    let me = a.syncer.key().to_string();
+    let mut vouches = Vec::new();
+    for p in [&a, &b, &other] {
+        vouches.push(vouch_id(&me, &p.host.node_key().await.unwrap().key));
+    }
+    assert_eq!(a.has(&vouches).await, vec![true, false, false]);
+    a.syncer.add_peer(&b.listen).await.unwrap();
+    until_all_hold(&[&a, &b], 2 * VOUCH).await;
+    assert_eq!(a.has(&vouches).await, vec![true, true, false]);
+    assert_eq!(b.has(&vouches).await, vec![true, true, false]);
+
+    // a's folder, started again: the same node, and the same vouch, which it holds already
+    let again = peer_in(a.home.clone(), mine.path(), false).await;
+    assert_eq!(again.host.node_key().await.unwrap(), a.host.node_key().await.unwrap());
+    assert_eq!(again.head().await, 2 * VOUCH);
+}
+
+/// A package on its own, as an actor: it has no init, which [`Host::spawn`] would call
+async fn package(commands: &mpsc::UnboundedSender<TheaterCommand>, wasm: &[u8], handlers: Vec<HandlerConfig>) -> ActorHandle {
+    let manifest = ManifestConfig {
+        name: "app".into(),
+        version: "0.1.0".into(),
+        package: "app.wasm".into(),
+        description: None,
+        long_description: None,
+        initial_state: None,
+        static_package: false,
+        permission_policy: Default::default(),
+        handlers,
+    };
+    let (response_tx, set_up) = oneshot::channel();
+    let setup = TheaterCommand::SetupActor {
+        wasm_bytes: wasm.to_vec(),
+        name: Some("app".into()),
+        manifest: Some(manifest),
+        init_state: default_init_state(),
+        response_tx,
+        subscription_tx: None,
+        parent_id: None,
+    };
+    commands.send(setup).unwrap();
+    let actor_id = set_up.await.unwrap().unwrap();
+    let (response_tx, handle) = oneshot::channel();
+    commands.send(TheaterCommand::GetActorHandle { actor_id, response_tx }).unwrap();
+    handle.await.unwrap().unwrap()
+}
+
+/// An app beside a node asks for the node's key and signs with it, through ntwk-client's own calls,
+/// if it's granted the name; and what it signs is the node's, not the person's
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_signs_as_its_node() {
+    let (home, keys) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let builder = ntwk_host::Builder::with_keys(home.path(), keys.path());
+    let commands = builder.commands();
+    let host = builder.start().await.unwrap();
+    let own = host.node_key().await.unwrap();
+    let wasm = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../build/ntwk-client.wasm")).unwrap();
+    let publish = |app: ActorHandle, name: String| async move {
+        let none = Value::Option { inner_type: ValueType::String, value: None };
+        let no_parents = Value::List { elem_type: ValueType::String, items: vec![] };
+        ntwk_host::call(&app, "ntwk:client/node.publish", vec![Value::String(name), none, no_parents, bytes(b"kind output\n")]).await
+    };
+    for (grant, may) in [(own.name.as_str(), true), ("ntwk-me", false)] {
+        let app = package(&commands, &wasm, vec![HandlerConfig::unit("rpc"), ntwk_host::keys(&[grant])]).await;
+        ntwk_host::call(&app, "ntwk:client/node.use", vec![Value::String(host.node().to_string())]).await.unwrap();
+        let Value::Record { fields, .. } = ntwk_host::call(&app, "ntwk:client/identity.node-key", vec![]).await.unwrap() else { panic!("not a node-key") };
+        assert_eq!(fields.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>(), [Value::String(own.name.clone()), Value::String(own.key.clone())]);
+        match publish(app, own.name.clone()).await {
+            Ok(Value::String(id)) if may => {
+                let t = format!("evt 1\nauthor {}\nbody 12\nkind output\n", own.key);
+                assert_eq!(id, format!("sha256:{}", hex(&Sha256::digest(t.as_bytes()))));
+            }
+            Err(e) if !may => assert!(e.contains("not granted"), "{e}"),
+            r => panic!("granted {grant}: {r:?}"),
+        }
+    }
 }

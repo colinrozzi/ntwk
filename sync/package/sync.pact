@@ -1,7 +1,8 @@
 // ntwk-sync as a package (../src/lib.rs says what the protocol does). It does no I/O and imports
 // nothing from the host: link it into an actor, which owns the connections, hands it what arrives
 // and sends what it answers, and provides ntwk:sync/app: its key, its node and its policy. An
-// event's id is its bare 64 hex here, without `sha256:`; so is a key.
+// event's id is its bare 64 hex here, without `sha256:`; so is a key. The key the app is asked about
+// is whose the peer is: the person who vouches for the key it proved, or that key if nobody does.
 
 record send {
     conn: string,
@@ -21,7 +22,7 @@ record out {
 
 record peer {
     conn: string,
-    // its key, once it proved it
+    // whose it is, once it proved its key: the person who vouches for it, or the key itself
     key: option<string>,
     initiator: bool,
     // the scopes active on the connection
@@ -80,4 +81,8 @@ exports {
     // the app's policy changed: subscribe each connection to what it now syncs
     ntwk:sync/protocol.refresh: func() -> out,
     ntwk:sync/protocol.peers: func() -> list<peer>,
+
+    // once, before the first open, for a node with a key of its own: its person's vouch for the key
+    // that ntwk:sync/app answers, an event file (ntwk:client/identity.vouch makes it)
+    ntwk:sync/identity.vouch: func(file: list<u8>) -> result<_, string>,
 }

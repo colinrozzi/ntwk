@@ -68,6 +68,11 @@ record notification {
     stored: list<stored>,
 }
 
+record node-key {
+    name: string,
+    key: string,
+}
+
 imports {
     theater:simple/self {
         log: func(msg: string),
@@ -100,6 +105,9 @@ imports {
         refresh: func() -> out,
         peers: func() -> list<peer>,
     }
+    ntwk:sync/identity {
+        vouch: func(file: list<u8>) -> result<_, string>,
+    }
     // ntwk-client's, whole (an import names a whole interface: client/client.pact)
     ntwk:client/node {
         use: func(node: string) -> result<_, string>,
@@ -110,6 +118,10 @@ imports {
         events: func(ids: list<string>) -> result<list<event>, string>,
         watch: func(watcher: string, sms: option<list<string>>, since: option<u64>) -> result<string, string>,
         unwatch: func(watch: string) -> result<_, string>,
+    }
+    ntwk:client/identity {
+        node-key: func() -> result<node-key, string>,
+        vouch: func(person: string) -> result<list<u8>, string>,
     }
     ntwk:client/events {
         read: func(text: list<u8>) -> result<event, string>,
@@ -133,7 +145,8 @@ exports {
 
     theater:simple/actor.init: func(config: value) -> result<_, string>,
 
-    // once: the node to sync, and where to listen for peers. Answers this syncer's key
+    // once: the node to sync, and where to listen for peers. Answers whose node it is, by the
+    // person's key (64 hex): what someone else names to sync with it
     ntwk:sync/syncer.setup: func(node: string, listen: string) -> result<string, string>,
     // a peer to stay connected to, as host:port
     ntwk:sync/syncer.add-peer: func(address: string) -> result<_, string>,

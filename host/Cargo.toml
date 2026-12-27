@@ -19,3 +19,4 @@ theater-handler-rpc = { git = "https://github.com/colinrozzi/theater", branch = 
 theater-handler-keys = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 theater-handler-random = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }

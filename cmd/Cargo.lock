@@ -1746,7 +1746,6 @@ version = "0.1.0"
 dependencies = [
  "ntwk-host",
  "ntwk-syncer",
- "serde",
  "serde_json",
  "tokio",
 ]
@@ -1755,6 +1754,7 @@ dependencies = [
 name = "ntwk-host"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "theater",
  "theater-handler-filesystem",
  "theater-handler-keys",

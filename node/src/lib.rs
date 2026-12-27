@@ -11,6 +11,8 @@
 //!   events/<id>   the signature (64 bytes), then the text
 //!   log           one line per stored event, in order: `<id> <ntwk|-> <author> <parent,...|->`
 //!
+//!   key           the name of the node's own key, which the keys handler holds (docs/NODE-KEYS.md)
+//!
 //! The log is read back into memory at start. Grants (docs/CORE.md 7, question 6) aren't here yet:
 //! every caller may do everything.
 
@@ -25,7 +27,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use ed25519_dalek::{Signature, VerifyingKey};
-use ntwk_event::{hex_of_key, id_of, is_id, key_bytes, to_sign, Refused};
+use ntwk_event::{hex_of_key, id_of, is_id, key_bytes, key_from_hex, to_sign, Refused};
 use packr_guest::{export, import, pack_types, Value, ValueType};
 use theater_guest::StateCell;
 
@@ -35,6 +37,15 @@ pack_types!(file = "node.pact");
 
 #[import(module = "theater:simple/self", name = "log")]
 fn log(msg: String);
+
+#[import(module = "theater:simple/self", name = "self")]
+fn self_id() -> String;
+
+#[import(module = "theater:simple/keys", name = "key-new")]
+fn key_new(name: String) -> Result<String, String>;
+
+#[import(module = "theater:simple/keys", name = "public")]
+fn key_public(name: String) -> Result<String, String>;
 
 #[import(module = "theater:simple/filesystem", name = "read-file")]
 fn fs_read(path: String) -> Value;
@@ -84,7 +95,16 @@ struct Watch {
     ntwks: Option<BTreeSet<String>>,
 }
 
+/// The node's own key: its name in the keys handler, and its public half as events name it
+#[derive(Clone)]
+struct NodeKey {
+    name: String,
+    key: String,
+}
+
 struct Node {
+    /// or why it has none
+    key: Result<NodeKey, String>,
     /// the local log: entry i has position i + 1
     log: Vec<Core>,
     by_id: BTreeMap<String, u64>,
@@ -240,6 +260,43 @@ fn read_log() -> Result<Vec<Core>, String> {
     Ok(out)
 }
 
+// ── its key ─────────────────────────────────────────────────────────────────
+
+/// This node's key: the one its folder names, or on its first start a new one. The folder has only
+/// the name, and the keys handler has the key, as what an actor reads is on its chain.
+///
+/// A key that's gone is an error, not a new key: the node would be another producer without a word.
+fn own_key() -> Result<NodeKey, String> {
+    let named = match fs_read("key".to_string()) {
+        Value::Result { value: Ok(v), .. } => {
+            let name = as_bytes(&v).and_then(|b| String::from_utf8(b).ok()).ok_or("the file `key` isn't text")?;
+            Some(name.trim().to_string())
+        }
+        Value::Result { value: Err(e), .. } => match *e {
+            Value::Variant { ref case_name, .. } if case_name == "not-found" => None,
+            e => return Err(format!("reading the file `key`: {:?}", e)),
+        },
+        _ => return Err("reading the file `key`: an answer that isn't a result".to_string()),
+    };
+    let (name, hex) = match named {
+        Some(name) => {
+            let hex = key_public(name.clone()).map_err(|e| {
+                format!("{}: this node's key is the one its file `key` names: put it back, or delete that file for the node to be a new producer, with a new key", e)
+            })?;
+            (name, hex)
+        }
+        None => {
+            // this actor's id is random, so no other node's key has the name; key-new refuses one
+            // that's taken. The key first, then the file: a crash between leaves a key nobody uses
+            let name = format!("ntwk-node-{}", self_id());
+            let hex = key_new(name.clone())?;
+            fs_ok(&fs_write("key".to_string(), format!("{}\n", name).into_bytes())).map_err(|e| format!("writing the file `key`: {}", e))?;
+            (name, hex)
+        }
+    };
+    Ok(NodeKey { name, key: key_from_hex(&hex) })
+}
+
 // ── notifications ───────────────────────────────────────────────────────────
 
 /// One message to a watcher: `ntwk-stored <watch-id>`, then a line per event:
@@ -276,7 +333,13 @@ fn init(_config: Value) -> Value {
         Ok(c) => c,
         Err(e) => return fail(format!("ntwk-node: {}", e)),
     };
-    let mut node = Node { log: Vec::new(), by_id: BTreeMap::new(), by_ntwk: BTreeMap::new(), watches: BTreeMap::new(), next_watch: 1 };
+    // a store needs no key: without one it still keeps events, and `key` says why it has none
+    let key = own_key();
+    match &key {
+        Ok(k) => log(format!("ntwk-node: its key is {} ({})", k.key, k.name)),
+        Err(e) => log(format!("ntwk-node: no key: {}", e)),
+    }
+    let mut node = Node { key, log: Vec::new(), by_id: BTreeMap::new(), by_ntwk: BTreeMap::new(), watches: BTreeMap::new(), next_watch: 1 };
     for c in cores {
         node.record(c);
     }
@@ -464,4 +527,19 @@ fn unwatch(watch_id: String) -> Value {
 #[export(name = "ntwk:core/ntwk-node.head")]
 fn head() -> Value {
     Value::U64(NODE.with(|n| n.log.len() as u64))
+}
+
+/// The node's own key: what its producers sign with, and what proves it to peers. The node never
+/// signs: a caller does, through the keys handler, if it's granted this name
+#[export(name = "ntwk:core/ntwk-node.key")]
+fn key() -> Value {
+    let ok_t = ValueType::Record("node-key".to_string());
+    match NODE.with(|n| n.key.clone()) {
+        Ok(k) => ok(
+            ok_t,
+            "node-error",
+            Value::Record { type_name: "node-key".to_string(), fields: vec![("name".to_string(), s(&k.name)), ("key".to_string(), s(&k.key))] },
+        ),
+        Err(why) => node_failed(ok_t, why),
+    }
 }

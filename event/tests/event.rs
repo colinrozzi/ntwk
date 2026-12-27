@@ -213,3 +213,24 @@ fn no_ntwk_line_if_and_only_if_no_parents() {
     malformed(text(&n, ""));
     malformed(text("", &p));
 }
+
+/// A vouch reads back as one, is the same event each time, and nothing else reads as one
+#[test]
+fn a_vouch_names_a_node() {
+    let (person, node) = (ntwk_event::key_from_hex(&"a".repeat(64)), ntwk_event::key_from_hex(&"b".repeat(64)));
+    let text = ntwk_event::vouch(&person, &node).unwrap();
+    assert_eq!(text, ntwk_event::vouch(&person, &node).unwrap());
+    let e = ntwk_event::parse(&text).unwrap();
+    assert_eq!((e.author.as_str(), ntwk_event::vouched(&e)), (person.as_str(), Some(node.clone())));
+
+    assert!(ntwk_event::vouch(&person, &"b".repeat(64)).is_err(), "a key without its algorithm");
+    let good = format!("kind node\nkey {node}\n");
+    for body in [good.trim_end().to_string(), format!("{good}more\n"), good.replace("node\n", "chat\n"), "kind node\nkey me\n".to_string()] {
+        let t = ntwk_event::encode(None, &person, &[], body.as_bytes()).unwrap();
+        assert_eq!(ntwk_event::vouched(&ntwk_event::parse(&t).unwrap()), None, "{body:?}");
+    }
+    // the same words inside a ntwk are something said there
+    let id = ntwk_event::id_from_hex(&"c".repeat(64));
+    let t = ntwk_event::encode(Some(&id), &person, &[id.clone()], good.as_bytes()).unwrap();
+    assert_eq!(ntwk_event::vouched(&ntwk_event::parse(&t).unwrap()), None);
+}

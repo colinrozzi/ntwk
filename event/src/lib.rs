@@ -22,6 +22,9 @@ use alloc::vec::Vec;
 use core::fmt;
 use sha2::{Digest, Sha256};
 
+mod vouch;
+pub use vouch::{vouch, vouched};
+
 const ID: &str = "sha256";
 const KEY: &str = "ed25519";
 

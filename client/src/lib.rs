@@ -9,7 +9,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
-use ntwk_event::{encode, id_of, key_from_hex, parse, to_sign, Event};
+use ntwk_event::{encode, id_of, key_from_hex, parse, to_sign, vouch, Event};
 use packr_guest::{export, import, pack_types, Value, ValueType};
 use theater_guest::StateCell;
 
@@ -187,6 +187,23 @@ fn key_of(name: &str) -> Result<String, String> {
     hex.map(|h| key_from_hex(&h))
 }
 
+/// Sign an event's text with a key, by its name: the event's file
+fn sign(key: &str, text: &[u8]) -> Result<Vec<u8>, String> {
+    let sig = key_sign(key.to_string(), to_sign(&id_of(text)).into_bytes()).map_err(|e| format!("signing: {}", e))?;
+    let mut file = unhex(&sig).filter(|b| b.len() == 64).ok_or("signing: not a 64-byte signature")?;
+    file.extend_from_slice(text);
+    Ok(file)
+}
+
+/// The node's own key: its name, and its public half as events name it
+fn node_key_of() -> Result<(String, String), String> {
+    let k = node("key", vec![])?;
+    match (field(&k, "name"), field(&k, "key")) {
+        (Some(Value::String(name)), Some(Value::String(key))) => Ok((name.clone(), key.clone())),
+        _ => Err("key: not a node-key".to_string()),
+    }
+}
+
 // ── exports ─────────────────────────────────────────────────────────────────
 
 #[export(name = "ntwk:client/node.use")]
@@ -211,10 +228,7 @@ fn publish(key: String, sm: Value, parents: Vec<String>, body: Vec<u8>) -> Value
     };
     string((|| {
         let text = encode(sm.as_deref(), &key_of(&key)?, &parents, &body).map_err(|r| format!("publish: {}", r))?;
-        let sig = key_sign(key.clone(), to_sign(&id_of(&text)).into_bytes()).map_err(|e| format!("signing: {}", e))?;
-        let mut file = unhex(&sig).filter(|b| b.len() == 64).ok_or("signing: not a 64-byte signature")?;
-        file.extend_from_slice(&text);
-        admit_file(&file)
+        admit_file(&sign(&key, &text)?)
     })())
 }
 
@@ -249,6 +263,24 @@ fn watch(watcher: String, sms: Value, since: Value) -> Value {
 #[export(name = "ntwk:client/node.unwatch")]
 fn unwatch(watch: String) -> Value {
     unit(node("unwatch", vec![s(&watch)]).map(|_| ()))
+}
+
+#[export(name = "ntwk:client/identity.node-key")]
+fn node_key() -> Value {
+    let r = node_key_of().map(|(name, key)| rec("node-key", vec![("name", s(&name)), ("key", s(&key))]));
+    answer(r, ValueType::Record("node-key".to_string()))
+}
+
+#[export(name = "ntwk:client/identity.vouch")]
+fn vouch_export(person: String) -> Value {
+    let r = (|| {
+        let (_, node) = node_key_of()?;
+        let text = vouch(&key_of(&person)?, &node).map_err(|r| format!("vouch: {}", r))?;
+        let file = sign(&person, &text)?;
+        admit_file(&file)?;
+        Ok(bytes(&file))
+    })();
+    answer(r, ValueType::List(Box::new(ValueType::U8)))
 }
 
 #[export(name = "ntwk:client/events.read")]
