@@ -82,7 +82,8 @@ identity.vouch(person)                    once, at the start
 ```
 
 The app gives each accepted event, in causal order, with the accepted events it follows. Its keys grant
-must cover its node's key (NODE-KEYS.md).
+must cover its node's key (NODE-KEYS.md). A node whose key is gone is still a store, so an app shouldn't stop
+for that: it says so, and the output is written when the key is back.
 
 ## For a reader
 
