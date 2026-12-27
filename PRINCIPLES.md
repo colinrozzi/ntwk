@@ -215,6 +215,21 @@ has the same shape, the valid part of the input's graph, whatever order the even
 
 *Decided 2026-12-26 (ticket t-4878dc0f06ad).*
 
+## Where it's going: one kind of derived ntwk, and they stack
+
+A derived ntwk is the accepts of some rules over some input ntwks. They stack: an input, the accepted
+ntwk of an app's rules over it, and, for a ntwk that needs consensus, the accepts of a quorum rule over
+its member nodes' accepted ntwks. A quorum rule is monotone: a quorum once reached can't be undone, so
+what it accepts is final. Anything else (a ticket list, a chat's order, a page) is a view, worked out by
+its reader, not a ntwk.
+
+**So:** whether a derived ntwk syncs is its state machine's choice. It has to reach the nodes that read
+it: where everyone reading also runs the rules, as with tickets and agents, it can stay on its node; a
+layer above that reads it from other nodes, such as a quorum, needs it synced. The quorum rule is
+ticket t-0b8bcf.
+
+*Colin, 2026-12-27.*
+
 ## Where it's going: install, don't build
 
 Checking out the repos and building is fine while ntwk is early, but it isn't how people
