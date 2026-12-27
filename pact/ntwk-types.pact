@@ -41,16 +41,16 @@ interface ntwk-types {
         parents: list<event-id>,
     }
 
-    // one stored event, as list and watch report it
+    // one stored event, as list and news report it
     record stored {
         pos: pos,
         core: event-core,
     }
 
-    // one page of a list
+    // one page of a list, or of a watch's news
     record page {
         entries: list<stored>,
-        // true while more follow: call again after the last entry's pos
+        // true while more follow, after the last entry's pos
         more: bool,
     }
 

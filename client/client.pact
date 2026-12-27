@@ -19,7 +19,7 @@ record event-file {
     file: list<u8>,
 }
 
-// a line of a watch notification: the node stored this
+// an event a watch notification tells of: the node stored this
 record stored {
     pos: u64,
     id: string,
@@ -64,8 +64,8 @@ exports {
     ntwk:client/node.files: func(ids: list<string>) -> result<list<event-file>, string>,
     // the events the node holds, of these ids, read
     ntwk:client/node.events: func(ids: list<string>) -> result<list<event>, string>,
-    // tell this actor (by message) of each event stored in these ntwks (none: all) from this
-    // position (none: from now). Answers the watch
+    // tell this actor (by message, for events.notification to read) of the events stored in these
+    // ntwks (none: all) after this position (none: from now on). Answers the watch
     ntwk:client/node.watch: func(watcher: string, sms: option<list<string>>, since: option<u64>) -> result<string, string>,
     ntwk:client/node.unwatch: func(watch: string) -> result<_, string>,
 
@@ -78,6 +78,8 @@ exports {
 
     // read an event's text
     ntwk:client/events.read: func(text: list<u8>) -> result<event, string>,
-    // read a watch notification: none if the message isn't one
+    // read a watch notification: the events it tells of, which this asks the node for. None if the
+    // message isn't one. The node sends a watch's next message only once this one is read, so read
+    // every message, once, as it comes
     ntwk:client/events.notification: func(message: list<u8>) -> option<notification>,
 }

@@ -89,6 +89,7 @@ exports {
     ntwk:core/ntwk-node.has: func(ids: list<string>) -> result<list<bool>, node-error>,
     ntwk:core/ntwk-node.list: func(ntwk: string, after: option<u64>, limit: u32) -> result<page, node-error>,
     ntwk:core/ntwk-node.watch: func(watcher: string, ntwks: option<list<string>>, since: option<u64>) -> result<string, node-error>,
+    ntwk:core/ntwk-node.news: func(watch-id: string, after: option<u64>) -> result<page, node-error>,
     ntwk:core/ntwk-node.unwatch: func(watch-id: string) -> result<_, node-error>,
     ntwk:core/ntwk-node.head: func() -> u64,
     ntwk:core/ntwk-node.key: func() -> result<node-key, node-error>,

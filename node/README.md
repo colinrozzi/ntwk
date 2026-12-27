@@ -3,13 +3,14 @@
 ntwk's node (docs/CORE.md 3.8), a Theater actor in Rust. It checks what an event alone
 shows ([docs/proposals/NTWKS.md](../docs/proposals/NTWKS.md): its text is an event's one encoding,
 and its author signed `evt-sig <id>`, the id being the hash of the text) and stores it, and tells its
-watchers. It reads an event's core, never its body, and doesn't ask for its parents or its genesis.
+watchers: one message when there's news, which they ask for with `news`, not one per event. It
+reads an event's core, never its body, and doesn't ask for its parents or its genesis.
 
 It refuses an event as `malformed` (not an event in any version), `unknown` (a version or an
 algorithm it doesn't know: a newer node may take it), `bad-signature` or `too-large` (over 1 MiB).
 
 ```
-src/lib.rs     the actor: admit, get, has, list, watch, unwatch, head, key
+src/lib.rs     the actor: admit, get, has, list, watch, news, unwatch, head, key
 node.pact      its types and exports, and the host interfaces it imports
 host/          tests that run it on a real Theater runtime
 ../event/      the event: its encoding and every check on it, with their tests

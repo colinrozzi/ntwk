@@ -134,18 +134,30 @@ impl Node {
         }
     }
 
+    /// ([(pos, id)], more)
+    async fn news(&self, watch: &str, after: Option<u64>) -> (Vec<(u64, String)>, bool) {
+        let page = result(self.call("news", vec![s(watch), opt_u64(after)]).await).expect("news");
+        let (pos, ids, more) = entries(&page);
+        (pos.into_iter().zip(ids).collect(), more)
+    }
+
     /// (positions, ids, more)
     async fn list(&self, ntwk: &str, after: Option<u64>, limit: u32) -> (Vec<u64>, Vec<String>, bool) {
         let page = result(self.call("list", vec![s(ntwk), opt_u64(after), Value::U32(limit)]).await).expect("list");
-        let entries = match field(&page, "entries") {
-            Value::List { items, .. } => items.clone(),
-            v => panic!("entries: {v:?}"),
-        };
-        let more = matches!(field(&page, "more"), Value::Bool(true));
-        let pos = entries.iter().map(|e| if let Value::U64(p) = field(e, "pos") { *p } else { panic!() }).collect();
-        let ids = entries.iter().map(|e| string(field(field(e, "core"), "id"))).collect();
-        (pos, ids, more)
+        entries(&page)
     }
+}
+
+/// A page's (positions, ids, more)
+fn entries(page: &Value) -> (Vec<u64>, Vec<String>, bool) {
+    let entries = match field(page, "entries") {
+        Value::List { items, .. } => items.clone(),
+        v => panic!("entries: {v:?}"),
+    };
+    let more = matches!(field(page, "more"), Value::Bool(true));
+    let pos = entries.iter().map(|e| if let Value::U64(p) = field(e, "pos") { *p } else { panic!() }).collect();
+    let ids = entries.iter().map(|e| string(field(field(e, "core"), "id"))).collect();
+    (pos, ids, more)
 }
 
 // ── events ──────────────────────────────────────────────────────────────────
@@ -259,20 +271,18 @@ async fn watcher(router: &MessageRouter) -> (TheaterId, mpsc::Receiver<ActorMess
     (id, rx)
 }
 
-/// The next notification's lines after its header: (watch id, [(pos, id)])
-async fn next_note(rx: &mut mpsc::Receiver<ActorMessage>) -> (String, Vec<(u64, String)>) {
-    let msg = timeout(WAIT, rx.recv()).await.expect("a notification in time").expect("mailbox open");
+/// The watch the next message says has news
+async fn told(rx: &mut mpsc::Receiver<ActorMessage>) -> String {
+    let msg = timeout(WAIT, rx.recv()).await.expect("a message in time").expect("mailbox open");
     let ActorMessage::Send(send) = msg else { panic!("not a send") };
     let text = String::from_utf8(send.data).unwrap();
-    let mut lines = text.lines();
-    let watch = lines.next().unwrap().strip_prefix("ntwk-stored ").expect("header").to_string();
-    let entries = lines
-        .map(|l| {
-            let f: Vec<&str> = l.split(' ').collect();
-            assert_eq!(f.len(), 5, "line {l}");
-            (f[0].parse().unwrap(), f[1].to_string())
-        })
-        .collect();
+    text.strip_prefix("ntwk-stored ").and_then(|w| w.strip_suffix("\n")).expect("ntwk-stored <watch>").to_string()
+}
+
+/// A watch's next message, answered: (watch id, [(pos, id)] after this position)
+async fn next_note(node: &Node, rx: &mut mpsc::Receiver<ActorMessage>, after: Option<u64>) -> (String, Vec<(u64, String)>) {
+    let watch = told(rx).await;
+    let (entries, _) = node.news(&watch, after).await;
     (watch, entries)
 }
 
@@ -335,7 +345,7 @@ async fn an_event_is_admitted_without_its_parents() {
     for (i, ev) in [&two, &one, &genesis].into_iter().enumerate() {
         let pos = i as u64 + 1;
         assert_eq!(admitted(&node.admit(ev).await.unwrap()), (true, pos));
-        assert_eq!(next_note(&mut rx).await.1, vec![(pos, ev.id.clone())], "told of it as it's stored");
+        assert_eq!(next_note(&node, &mut rx, Some(i as u64)).await.1, vec![(pos, ev.id.clone())], "told of it as it's stored");
     }
     quiet(&mut rx).await;
     let (_, ids, _) = node.list(&genesis.id, None, 10).await;
@@ -525,14 +535,14 @@ async fn watch_resumes_then_follows() {
     )
     .unwrap();
     let w = string(&w);
-    assert_eq!(next_note(&mut rx).await, (w.clone(), vec![(2, first.id.clone())]));
+    assert_eq!(next_note(&node, &mut rx, None).await, (w.clone(), vec![(2, first.id.clone())]));
     quiet(&mut rx).await;
 
     // then each new event in the lobby, and nothing from elsewhere
     node.admit(&event(&colin, Some(&other.id), &[&other.id], "elsewhere")).await.unwrap();
     let second = event(&colin, Some(&lobby.id), &[&first.id], "two");
     node.admit(&second).await.unwrap();
-    assert_eq!(next_note(&mut rx).await, (w.clone(), vec![(5, second.id.clone())]));
+    assert_eq!(next_note(&node, &mut rx, Some(2)).await, (w.clone(), vec![(5, second.id.clone())]));
     node.admit(&second).await.unwrap();
     quiet(&mut rx).await;
 
@@ -540,7 +550,7 @@ async fn watch_resumes_then_follows() {
     let (me2, mut rx2) = watcher(&router).await;
     let none = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
     let w2 = string(&result(node.call("watch", vec![s(&me2.to_string()), none, opt_u64(Some(0))]).await).unwrap());
-    let (_, all) = next_note(&mut rx2).await;
+    let (_, all) = next_note(&node, &mut rx2, None).await;
     assert_eq!(all.iter().map(|e| e.0).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5]);
 
     // unwatch stops it; a second unwatch says there's no such watch
@@ -548,8 +558,61 @@ async fn watch_resumes_then_follows() {
     assert_eq!(case(&result(node.call("unwatch", vec![s(&w)]).await).unwrap_err()), "no-such-watch");
     node.admit(&event(&colin, Some(&lobby.id), &[&second.id], "three")).await.unwrap();
     quiet(&mut rx).await;
-    assert_eq!(next_note(&mut rx2).await.1.len(), 1);
-    let _ = w2;
+    assert_eq!(case(&result(node.call("news", vec![s(&w), opt_u64(None)]).await).unwrap_err()), "no-such-watch");
+    let (told_of, last) = next_note(&node, &mut rx2, Some(5)).await;
+    assert_eq!((told_of, last.iter().map(|e| e.0).collect::<Vec<_>>()), (w2, vec![6]));
+}
+
+/// However much is stored while a watcher doesn't read, it has one message: its mailbox here holds
+/// just one, and the node never waits on it. Then it gets all of it, a page and a message at a time
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_burst_is_one_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let router = MessageRouter::new();
+    let node = start(dir.path(), router.clone()).await;
+    let colin = key(1);
+    let every = || Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
+    let mailbox = async || {
+        let (id, (tx, rx)) = (TheaterId::generate(), mpsc::channel(1));
+        router.register_actor(id, tx).await.unwrap();
+        (id, rx)
+    };
+
+    let (live, mut live_rx) = mailbox().await;
+    result(node.call("watch", vec![s(&live.to_string()), every(), opt_u64(None)]).await).unwrap();
+    let genesis = event(&colin, None, &[], "g");
+    timeout(WAIT, node.admit(&genesis)).await.expect("not stuck").unwrap();
+    for i in 1..200 {
+        let ev = event(&colin, Some(&genesis.id), &[&genesis.id], &format!("message {i}"));
+        timeout(WAIT, node.admit(&ev)).await.expect("not stuck").unwrap();
+    }
+    // the same for what was stored before the watch
+    let (late, mut late_rx) = mailbox().await;
+    timeout(WAIT, node.call("watch", vec![s(&late.to_string()), every(), opt_u64(Some(0))])).await.expect("not stuck").unwrap();
+
+    for rx in [&mut live_rx, &mut late_rx] {
+        let (mut got, mut after) = (Vec::new(), None);
+        loop {
+            let watch = told(rx).await;
+            assert!(rx.try_recv().is_err(), "one message at a time");
+            let (page, more) = node.news(&watch, after).await;
+            // an answer that got lost can be asked for again: it's the watcher that says where it is
+            if !more {
+                assert_eq!(node.news(&watch, after).await.0, page);
+            }
+            got.extend(page.iter().map(|e| e.0));
+            after = got.last().copied();
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(got, (1..=200).collect::<Vec<u64>>());
+        quiet(rx).await;
+    }
+
+    // all read: the next event is told of again
+    node.admit(&event(&colin, Some(&genesis.id), &[&genesis.id], "after")).await.unwrap();
+    assert_eq!(next_note(&node, &mut live_rx, Some(200)).await.1.len(), 1);
 }
 
 /// (name, key)

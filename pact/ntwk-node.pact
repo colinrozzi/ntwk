@@ -23,18 +23,22 @@ interface ntwk-node {
         // position (none: from the start), at most limit (the node may give fewer)
         list: func(ntwk: ntwk-id, after: option<pos>, limit: u32) -> result<page, node-error>
 
-        // From now on, send the watcher (an actor id) a message for each event stored in these
-        // ntwks (none: every one the caller may read). With since, first every one stored
-        // after that position, so a client that restarts misses nothing. Answers the watch's id.
+        // From now on, tell the watcher (an actor id) by message when events are stored in these
+        // ntwks (none: in any the caller may read). With since, of those stored after that position
+        // too, so a client that restarts misses nothing. Answers the watch's id.
         //
         // A message, not a call back: a watcher that admits while the node calls it would wait on
-        // the node as the node waits on it. The message is text, a header line, then a line per
-        // event, oldest first, at most 64 to a message:
+        // the node as the node waits on it. The message is text, one line, and only says there's
+        // news, which the watcher then asks for:
         //   ntwk-stored <watch-id>
-        //   <pos> <id> <ntwk|-> <author> <parent,...|->
-        // A notification is a hint: the watcher keeps the last pos it handled, and after a
-        // restart watches since it
+        // Until it has asked, it isn't sent another: a burst of events, however many, is one message
+        // in its mailbox, never one each
         watch: func(watcher: string, ntwks: option<list<ntwk-id>>, since: option<pos>) -> result<string, node-error>
+
+        // What's stored for a watch after a position (none: from the watch's start), oldest first, at
+        // most 64: call it once for each message, with the last pos it answered. If more follow,
+        // another message is on its way: no need to call again before it
+        news: func(watch-id: string, after: option<pos>) -> result<page, node-error>
 
         // Stop a watch
         unwatch: func(watch-id: string) -> result<_, node-error>

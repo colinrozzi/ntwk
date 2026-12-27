@@ -93,7 +93,7 @@ exports, so Theater's callbacks: connections, messages) composed with the packag
   (by depth, then id). It knows the heads, and what waits for which missing parents. Exports
   `ntwk:causal/delivery`; imports nothing. `causal/` is the same as a crate, for a package that would
   rather have it inside: see `causal/src/lib.rs`, also for parents in other ntwks.
-- `ntwk-client.wasm` (client/): an app's client of its node: read events and watch notifications;
+- `ntwk-client.wasm` (client/): an app's client of its node: read events, and what a watch notification tells of;
   write, sign and admit events; watch. Needs the rpc and keys handlers.
 - `ntwk-syncer.wasm`: the default syncer, composed: `syncer/actor` + ntwk-sync + ntwk-client.
 

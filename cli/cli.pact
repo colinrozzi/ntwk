@@ -37,8 +37,8 @@ exports {
     ntwk:cli/cli.setup: func(node: string) -> result<_, string>,
     // one terminal command: its words, the text to print
     ntwk:cli/cli.run: func(args: list<string>) -> result<string, string>,
-    // follow a state machine: the node tells `sink` (an actor id) of each event in it, from the
-    // first; answers the watch's id
+    // follow a state machine: the node tells `sink` (an actor id) when it has news of it, from
+    // the first event; answers the watch's id, to ask the node's `news` of
     ntwk:cli/cli.follow: func(sm: string, sink: string) -> result<string, string>,
     ntwk:cli/cli.unfollow: func(watch-id: string) -> result<_, string>,
     // the events by id, as lines to print
