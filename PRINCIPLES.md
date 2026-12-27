@@ -141,8 +141,12 @@ to read.
 to ntwk, is the model to build towards, though writing every output is wasteful.
 
 **So:** a chat is an input ntwk, where any signed event can arrive, and an accepting ntwk of its
-valid posts. Its accepted events form one order, and a late post is accepted late. Each producer
-writes its own output ntwk, so producers need keys of their own.
+valid posts. Each producer writes its own output ntwk, so producers need keys of their own.
+
+Parenthood is the only order, in the output as in the input. An accept's parents are the event it
+accepts and the accepts of that event's parents. Where a parent was rejected, they're the accepts of
+its nearest accepted ancestors, or the output's genesis if there are none. So every producer's output
+has the same shape, the valid part of the input's graph, whatever order the events arrived in.
 
 *Decided 2026-12-26 (ticket t-4878dc0f06ad).*
 
