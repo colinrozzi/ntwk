@@ -234,3 +234,35 @@ fn a_vouch_names_a_node() {
     let t = ntwk_event::encode(Some(&id), &person, &[id.clone()], good.as_bytes()).unwrap();
     assert_eq!(ntwk_event::vouched(&ntwk_event::parse(&t).unwrap()), None);
 }
+
+/// An accepting ntwk's events read back, are the same each time, and nothing else reads as them
+#[test]
+fn an_accept_names_what_it_accepts() {
+    let (node, input, rules) = (key(), id('a'), "tickets 1");
+    let text = ntwk_event::accepting(&node, &input, rules).unwrap();
+    assert_eq!(text, genesis(&format!("kind accepting\ninput {input}\nrules {rules}\n")).into_bytes());
+    let g = parse(&text).unwrap();
+    assert_eq!(ntwk_event::accepting_of(&g), Some((input.clone(), rules.to_string())));
+    assert!(ntwk_event::accepting(&node, "a", rules).is_err());
+    assert!(ntwk_event::accepting(&node, &input, "").is_err() && ntwk_event::accepting(&node, &input, "a\nb").is_err());
+
+    // it follows what it accepts, and the accepts of what that follows, or the genesis if that's nothing
+    let first = ntwk_event::accept(&node, &g.id, &input, &[]).unwrap();
+    let first = parse(&first).unwrap();
+    let mut parents = vec![g.id.clone(), input.clone()];
+    parents.sort();
+    assert_eq!((first.ntwk.as_ref(), &first.parents), (Some(&g.id), &parents));
+    assert_eq!(ntwk_event::accepted(&first), Some(input));
+    let follows = [id('f'), first.id.clone()];
+    let next = ntwk_event::accept(&node, &g.id, &id('b'), &follows).unwrap();
+    assert_eq!(next, ntwk_event::accept(&node, &g.id, &id('b'), &[follows[1].clone(), follows[0].clone()]).unwrap());
+    let next = parse(&next).unwrap();
+    assert_eq!((next.parents.len(), next.parents.contains(&g.id)), (3, false));
+    assert_eq!(ntwk_event::accepted(&next), Some(id('b')));
+
+    assert_eq!((ntwk_event::accepted(&g), ntwk_event::accepting_of(&next)), (None, None));
+    // one that names an event it doesn't follow accepts nothing
+    let body = format!("kind accept\nevent {}\n", id('c'));
+    let t = encode(Some(&g.id), &node, &[id('b')], body.as_bytes()).unwrap();
+    assert_eq!(ntwk_event::accepted(&parse(&t).unwrap()), None);
+}

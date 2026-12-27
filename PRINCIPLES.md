@@ -115,6 +115,22 @@ answers its key's name, and an actor granted that name signs through the keys ha
 
 *Proposed in ticket t-8dfe0479cb21.*
 
+## Every node that runs the rules writes what they accept
+
+Each writes an accepting ntwk of its own, signed with its key, in one format for all apps. Nothing in it
+varies, so it follows from the node's key, the rules (by name and version) and the input.
+
+**Why:** the rules are pure, so no node knows better than another, and choosing one to write for all would
+need the nodes to agree. And one format means a reader of any app's output reads them all.
+
+**So:** two nodes' accepts of one event are two events that say the same: outputs are compared by what they
+accept, and never merged. An app works its output out again at each start and writes what's missing, so
+there's nothing to migrate. Rules that come to accept something else get a new version, and with it a
+new output. [docs/ACCEPTING.md](docs/ACCEPTING.md) has the format.
+
+*Decided in building, ticket t-adc6a01ef41f (2026-12-27), from the principle below that state machines always
+write a ntwk.*
+
 ## Reusable parts are packr packages
 
 Shared pieces (`ntwk-sync`, `ntwk-causal`, `ntwk-client`) are packr packages, composed into actors. An

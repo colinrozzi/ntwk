@@ -39,6 +39,13 @@ record node-key {
     key: string,
 }
 
+// an event a state machine accepts, and the accepted events it follows: its parents, or, for one that was
+// rejected, that one's nearest ancestors that weren't
+record accepted {
+    event: string,
+    follows: list<string>,
+}
+
 imports {
     theater:simple/rpc {
         call: func(actor-id: string, function: string, params: value, options: value) -> value,
@@ -75,6 +82,16 @@ exports {
     // have the person with this key (by its name, as in publish) say this node is theirs: an event,
     // the same one each time, admitted. Answers its file, which sync shows to peers
     ntwk:client/identity.vouch: func(person: string) -> result<list<u8>, string>,
+
+    // Write what a state machine accepts of a ntwk, in an accepting ntwk of this node's own
+    // (../docs/ACCEPTING.md), signed with the node's key. `input` is the ntwk, `rules` the rules' name and
+    // version: the output is by those and the key. The events are in an order that has each after the
+    // ones it follows; one accepted already is passed over. Only what the node lacks is written, so after
+    // a restart an app gives them all again. What couldn't be written is, with the next call. Answers
+    // the output's id
+    ntwk:client/accepting.accept: func(input: string, rules: string, events: list<accepted>) -> result<string, string>,
+    // that id, with nothing written
+    ntwk:client/accepting.output: func(input: string, rules: string) -> result<string, string>,
 
     // read an event's text
     ntwk:client/events.read: func(text: list<u8>) -> result<event, string>,
