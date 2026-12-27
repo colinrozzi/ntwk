@@ -81,6 +81,13 @@
           files = ./sync;
           lib-name = "ntwk_sync_package";
         };
+        ntwk-causal = wasm {
+          name = "ntwk-causal";
+          dir = ./causal/package;
+          # the library and the package, not their tests
+          files = lib.fileset.difference ./causal (lib.fileset.unions [ ./causal/tests ./causal/host ]);
+          lib-name = "ntwk_causal_package";
+        };
         ntwk-client = wasm {
           name = "ntwk-client";
           dir = ./client;
@@ -104,12 +111,12 @@
       in
       {
         packages = {
-          inherit packr ntwk-compose ntwk-node ntwk-sync ntwk-client ntwk-syncer;
+          inherit packr ntwk-compose ntwk-node ntwk-sync ntwk-causal ntwk-client ntwk-syncer;
 
           # all of build/*.wasm in one folder
           default = pkgs.runCommand "ntwk" { } ''
             mkdir $out
-            cp ${ntwk-node}/*.wasm ${ntwk-sync}/*.wasm ${ntwk-client}/*.wasm ${ntwk-syncer}/*.wasm $out
+            cp ${ntwk-node}/*.wasm ${ntwk-sync}/*.wasm ${ntwk-causal}/*.wasm ${ntwk-client}/*.wasm ${ntwk-syncer}/*.wasm $out
           '';
         };
 

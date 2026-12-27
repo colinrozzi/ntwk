@@ -1,0 +1,13 @@
+[package]
+name = "ntwk-causal-host-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Runs the ntwk-causal package on a real Theater runtime"
+
+[workspace]
+
+[dev-dependencies]
+theater = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-native = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+tokio = { version = "1", features = ["full"] }

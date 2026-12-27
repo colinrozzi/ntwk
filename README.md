@@ -14,7 +14,8 @@ encoding, id and signature), keeps it, and tells its clients each time it stores
 An event's core is its `ntwk` (named by its genesis's id), its `author` and its `parent`s; everything
 else is in its body. Order comes from ancestry alone, never arrival. The format, and why it's that
 way, is in [docs/proposals/NTWKS.md](docs/proposals/NTWKS.md); `event/` reads and writes it. The node
-doesn't wait for an event's parents, so a reader has to be ready for ones it doesn't hold.
+doesn't wait for an event's parents, so a reader has to be ready for ones it doesn't hold: `causal/`
+hands an app events only once their parents have been delivered.
 
 The code still says "state machine" (`sm`) outside the node, for what is now a ntwk.
 
@@ -87,6 +88,11 @@ exports, so Theater's callbacks: connections, messages) composed with the packag
 
 - `ntwk-sync.wasm` (sync/package): the sync protocol. Exports `ntwk:sync/protocol`; imports
   `ntwk:sync/app`, which the actor gives it: its key, its node, its policy. No host imports.
+- `ntwk-causal.wasm` (causal/package): causal delivery. An app gives it a ntwk's events as they come,
+  and gets each back once all its parents in that ntwk have been, in an order every node agrees on
+  (by depth, then id). It knows the heads, and what waits for which missing parents. Exports
+  `ntwk:causal/delivery`; imports nothing. `causal/` is the same as a crate, for a package that would
+  rather have it inside: see `causal/src/lib.rs`, also for parents in other ntwks.
 - `ntwk-client.wasm` (client/): an app's client of its node: read events and watch notifications;
   write, sign and admit events; watch. Needs the rpc and keys handlers.
 - `ntwk-syncer.wasm`: the default syncer, composed: `syncer/actor` + ntwk-sync + ntwk-client.
@@ -102,7 +108,7 @@ imports. Needs `packr` 0.25 and binaryen's `wasm-merge`: both are in the dev she
 
 ### From another flake
 
-`packages.<system>.default` is a folder of all of `build/*.wasm`; `ntwk-node`, `ntwk-sync`,
+`packages.<system>.default` is a folder of all of `build/*.wasm`; `ntwk-node`, `ntwk-sync`, `ntwk-causal`,
 `ntwk-client` and `ntwk-syncer` are each a folder with just that one, `ntwk-compose` is
 `tools/compose.py` as a command with all it needs, and `packr` is the CLI it uses.
 

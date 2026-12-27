@@ -67,9 +67,26 @@ a new option in the default one.
 
 *Decided 2026-12-22 (CORE.md 5.1).*
 
+## Apps get events after their parents, from a library
+
+`causal/` hands an app the events of one ntwk, each once all its parents in that ntwk have been
+delivered, by depth and then id. What it answers is a function of the events it was given: no clocks,
+and no order of arrival.
+
+**Why:** the node admits events without their parents, and this way apps cope with that without each
+doing it.
+
+**So:** an app doesn't keep its own map of what waits on what. An event that comes late can belong
+before ones already delivered, so an app whose state depends on the order computes it again from
+there. A parent in another ntwk never holds an event back once that's known, but its line doesn't say
+where it is: the app's rule does, or the parent itself. An unknown one is waited for, and reported as
+missing, as a delivery can't be taken back.
+
+*Decided 2026-12-26 (ticket t-d7b05fc31a9e).*
+
 ## Reusable parts are packr packages
 
-Shared pieces (`ntwk-sync`, `ntwk-client`) are packr packages, composed into actors. An
+Shared pieces (`ntwk-sync`, `ntwk-causal`, `ntwk-client`) are packr packages, composed into actors. An
 actor is an entry, which owns Theater's callbacks, plus packages.
 
 *Decided 2026-12-22.*

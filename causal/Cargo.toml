@@ -1,0 +1,10 @@
+[package]
+name = "ntwk-causal"
+version = "0.1.0"
+edition = "2021"
+description = "Causal delivery: a ntwk's events, each once its parents have been delivered, in an order every node agrees on"
+
+[workspace]
+
+[dev-dependencies]
+ntwk-event = { path = "../event" }
