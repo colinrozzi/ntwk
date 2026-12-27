@@ -156,7 +156,8 @@ so the same crate runs in an actor and in plain tests. The app owns its connecti
 its node and its policy (the `App` trait); the library does the handshake, reconciliation and push,
 the same for every app, so any two nodes can sync what their apps both allow. What it syncs are
 *scopes*: sets of events the app names, one state machine or a project and all its tickets,
-reconciled as one set.
+reconciled as one set. Peers sync a scope when both name it the same, so a ntwk's scope is its id's
+64 hex, without the `sha256:`, in every app.
 
 `syncer/` is the default syncer: the library in an actor of its own, each scope one state machine,
 for a host that wants its node synced without an app doing it (`ntwk up` starts one). It

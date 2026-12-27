@@ -54,7 +54,8 @@ imports {
         sign: func(data: list<u8>) -> result<list<u8>, string>,
         nonce: func() -> string,
         // may a peer with this key connect; the scopes this side syncs with it; a peer offered a
-        // scope this side doesn't: take it up? (then offer must include it)
+        // scope this side doesn't: take it up? (then offer must include it). A ntwk's scope is its id's
+        // 64 hex, without the sha256:, as event ids are here
         knows: func(key: string) -> bool,
         offer: func(key: string) -> list<string>,
         take-up: func(key: string, scope: string) -> bool,

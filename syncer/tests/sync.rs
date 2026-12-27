@@ -3,6 +3,7 @@
 //!
 //! Build the node and the syncer first (../build.sh).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,8 @@ use ntwk_host::theater::pack_bridge::{Value, ValueType};
 use ntwk_host::Host;
 use ntwk_syncer::{Options, Syncer};
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 
 /// Every node here has a syncer, which stores its vouch for the node as it starts: one event each,
@@ -194,6 +197,145 @@ async fn an_event_crosses_a_node_in_between() {
     until_all_hold(&[&a, &b, &c], 1 + 3 * VOUCH).await;
     c.admit(&event(&k, Some(&g.0), "back the other way")).await;
     until_all_hold(&[&a, &b, &c], 2 + 3 * VOUCH).await;
+}
+
+/// An app that syncs on its own, as tickets and agents do: the sync library with a store of its own,
+/// and a scope per ntwk, by its id's bare hex. It takes up a scope my nodes offer only if it's so named
+struct App {
+    /// the person's
+    key: SigningKey,
+    /// event files, by ntwk and id, both bare hex
+    ntwks: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+    /// stored since the protocol was last told, each with its ntwk
+    fresh: Vec<(String, Vec<String>)>,
+    /// every scope the peer offered that it didn't have
+    offered: BTreeSet<String>,
+    nonces: u64,
+}
+
+fn bare(id: &str) -> String {
+    ntwk_event::hex_of_id(id).unwrap().to_string()
+}
+
+impl App {
+    fn new(key: SigningKey) -> Self {
+        App { key, ntwks: BTreeMap::new(), fresh: Vec::new(), offered: BTreeSet::new(), nonces: 0 }
+    }
+
+    fn holds(&self, id: &str) -> bool {
+        self.ntwks.values().any(|n| n.contains_key(&bare(id)))
+    }
+
+    fn store(&mut self, ev: &(String, Vec<u8>, Vec<u8>)) {
+        ntwk_sync::App::admit(self, &[&ev.1[..], &ev.2[..]].concat()).unwrap();
+    }
+}
+
+impl ntwk_sync::App for App {
+    fn key(&self) -> String {
+        hex(self.key.verifying_key().as_bytes())
+    }
+    fn sign(&mut self, data: &[u8]) -> Result<[u8; 64], String> {
+        Ok(self.key.sign(data).to_bytes())
+    }
+    fn nonce(&mut self) -> String {
+        self.nonces += 1;
+        format!("{:032x}", self.nonces)
+    }
+    fn knows(&self, key: &str) -> bool {
+        key == self.key()
+    }
+    fn offer(&self, _key: &str) -> Vec<String> {
+        self.ntwks.keys().cloned().collect()
+    }
+    fn take_up(&mut self, _key: &str, scope: &str) -> bool {
+        self.offered.insert(scope.to_string());
+        let named = scope.len() == 64 && scope.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if named {
+            self.ntwks.entry(scope.to_string()).or_default();
+        }
+        named
+    }
+    fn ids(&self, scope: &str, prefix: &str) -> Vec<String> {
+        self.ntwks.get(scope).into_iter().flat_map(|n| n.keys()).filter(|i| i.starts_with(prefix)).cloned().collect()
+    }
+    fn scopes_of(&self, text: &[u8]) -> Vec<String> {
+        ntwk_event::parse(text).map(|e| bare(e.network())).into_iter().collect()
+    }
+    fn get(&mut self, ids: &[String]) -> Vec<(String, Vec<u8>)> {
+        ids.iter().filter_map(|i| Some((i.clone(), self.ntwks.values().find_map(|n| n.get(i))?.clone()))).collect()
+    }
+    fn admit(&mut self, file: &[u8]) -> Result<String, String> {
+        let ev = ntwk_event::parse(&file[64..]).map_err(|e| format!("{e:?}"))?;
+        let (id, ntwk) = (bare(&ev.id), bare(ev.network()));
+        if self.ntwks.entry(ntwk.clone()).or_default().insert(id.clone(), file.to_vec()).is_none() {
+            self.fresh.push((id.clone(), vec![ntwk]));
+        }
+        Ok(id)
+    }
+}
+
+/// Carry bytes between an app and the syncer it's connected to until the app holds these events
+async fn until_app_holds(app: &mut App, sync: &mut ntwk_sync::Sync, conn: &mut TcpStream, ids: &[&str]) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut buf = vec![0; 64 << 10];
+    loop {
+        let fresh = std::mem::take(&mut app.fresh);
+        for (_, bytes) in sync.stored(app, &fresh).send {
+            conn.write_all(&bytes).await.unwrap();
+        }
+        if ids.iter().all(|i| app.holds(i)) {
+            return;
+        }
+        let Ok(n) = tokio::time::timeout_at(deadline, conn.read(&mut buf)).await else {
+            panic!("the app never got {ids:?}; the syncer offered it {:?}", app.offered)
+        };
+        let n = n.unwrap();
+        assert!(n > 0, "the syncer hung up");
+        let out = sync.receive(app, "syncer", &buf[..n]);
+        assert!(out.close.is_empty(), "{:?}", out.close);
+        for (_, bytes) in out.send {
+            conn.write_all(&bytes).await.unwrap();
+        }
+    }
+}
+
+/// An app's own syncer and the default one, both mine, know a ntwk's scope by the same name, its id's
+/// bare hex: each takes up what the other has, and then they push
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_apps_syncer_and_this_one_name_a_ntwk_the_same() {
+    let keys = tempfile::tempdir().unwrap();
+    let a = peer(keys.path()).await;
+    let seed = std::fs::read_to_string(keys.path().join("ntwk-me.key")).unwrap();
+    let seed: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&seed.trim()[2 * i..2 * i + 2], 16).unwrap()).collect();
+    let mut app = App::new(SigningKey::from_bytes(&seed.try_into().unwrap()));
+    assert_eq!(ntwk_sync::App::key(&app), a.syncer.key());
+
+    let k = SigningKey::from_bytes(&[6; 32]);
+    let (ours, project) = (event(&k, None, "kind chat\nname ours\n"), event(&k, None, "kind project\nname theirs\n"));
+    let ticket = event(&k, Some(&project.0), "kind ticket\n");
+    a.admit(&ours).await;
+    app.store(&project);
+    app.store(&ticket);
+
+    let mut sync = ntwk_sync::Sync::new();
+    let mut conn = TcpStream::connect(&a.listen).await.unwrap();
+    for (_, bytes) in sync.open(&mut app, "syncer", true).send {
+        conn.write_all(&bytes).await.unwrap();
+    }
+    // the syncer's ntwk reaches the app, and the app's the syncer's node
+    until_app_holds(&mut app, &mut sync, &mut conn, &[&ours.0]).await;
+    let late = event(&k, Some(&project.0), "pushed by the app");
+    app.store(&late);
+    let (live, here) = (event(&k, Some(&project.0), "pushed by the syncer"), event(&k, Some(&ours.0), "and in its own"));
+    a.admit(&live).await;
+    a.admit(&here).await;
+    until_app_holds(&mut app, &mut sync, &mut conn, &[&live.0, &here.0]).await;
+    until_all_hold(&[&a], 6 + VOUCH).await;
+    assert!(a.has(&[project.0, ticket.0, late.0]).await.iter().all(|&h| h));
+
+    let status = a.syncer.status().await.unwrap();
+    assert!(status.contains(&format!("machine {} 2 events", &bare(&ours.0)[..16])), "{status}");
 }
 
 /// Someone else's node: it syncs nothing with mine until we both name a machine to sync with each

@@ -17,6 +17,10 @@
 //! An **id** here is the 64 hex of an event's id, without its `sha256:`, and a **key** bare hex too:
 //! the protocol splits ids by prefix and sums them. The app takes the name off and puts it back.
 //!
+//! Two peers sync a scope only if they call it the same, whatever apps they are. So a scope that's one
+//! ntwk, or is named by one (a project's), is that ntwk's id as ids are here: its 64 hex, without the
+//! `sha256:`. The library doesn't check: any other scope can have any name its apps agree on.
+//!
 //! With each peer:
 //!
 //! 1. **hello**: each side says its key and a fresh nonce, then signs the other's nonce, so each
