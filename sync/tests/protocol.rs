@@ -11,6 +11,18 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+fn public(k: &SigningKey) -> String {
+    hex(k.verifying_key().as_bytes())
+}
+
+/// The file of a person's vouch for a node's key
+fn vouch(person: &SigningKey, node: &SigningKey) -> Vec<u8> {
+    let text = ntwk_event::vouch(&ntwk_event::key_from_hex(&public(person)), &ntwk_event::key_from_hex(&public(node))).unwrap();
+    let mut file = person.sign(ntwk_event::to_sign(&ntwk_event::id_of(&text)).as_bytes()).to_bytes().to_vec();
+    file.extend_from_slice(&text);
+    file
+}
+
 // ── events ──────────────────────────────────────────────────────────────────
 
 /// An event file (signature, then text), and its id's hex: a genesis, or an event in a ntwk (by
@@ -43,7 +55,10 @@ fn chat(k: &SigningKey, name: &str, n: usize) -> Vec<(String, Vec<u8>)> {
 // ── an app ──────────────────────────────────────────────────────────────────
 
 struct Mem {
+    /// the person's
     key: SigningKey,
+    /// the node's, if it has one of its own: what it proves itself with
+    node: Option<SigningKey>,
     /// a different key to claim than the one it signs with
     claims: Option<String>,
     events: BTreeMap<String, Vec<u8>>,
@@ -59,6 +74,7 @@ impl Mem {
     fn new(seed: u8, everything: bool) -> Self {
         Mem {
             key: SigningKey::from_bytes(&[seed; 32]),
+            node: None,
             claims: None,
             events: BTreeMap::new(),
             machine_of: BTreeMap::new(),
@@ -70,7 +86,7 @@ impl Mem {
     }
 
     fn me(&self) -> String {
-        hex(self.key.verifying_key().as_bytes())
+        public(&self.key)
     }
 
     /// Store as a node does: an event, signed by its author
@@ -98,10 +114,10 @@ impl Mem {
 
 impl App for Mem {
     fn key(&self) -> String {
-        self.claims.clone().unwrap_or_else(|| self.me())
+        self.claims.clone().unwrap_or_else(|| public(self.node.as_ref().unwrap_or(&self.key)))
     }
     fn sign(&mut self, data: &[u8]) -> Result<[u8; 64], String> {
-        Ok(self.key.sign(data).to_bytes())
+        Ok(self.node.as_ref().unwrap_or(&self.key).sign(data).to_bytes())
     }
     fn nonce(&mut self) -> String {
         self.nonces += 1;
@@ -160,6 +176,16 @@ impl Net {
     fn add(&mut self, app: Mem) -> usize {
         self.peers.push(Peer { app, sync: Sync::new() });
         self.peers.len() - 1
+    }
+
+    /// A node with a key of its own, which its person vouches for
+    fn add_node(&mut self, mut app: Mem, node: u8) -> usize {
+        let node = SigningKey::from_bytes(&[node; 32]);
+        let file = vouch(&app.key, &node);
+        app.node = Some(node);
+        let i = self.add(app);
+        self.peers[i].sync.vouch(file).unwrap();
+        i
     }
 
     fn take(&mut self, from: usize, out: Out) {
@@ -423,4 +449,112 @@ fn an_event_outside_the_scopes_is_dropped() {
     let out = p.sync.receive(&mut p.app, &conn, &frame);
     assert!(out.close.is_empty());
     assert!(net.peers[b].app.events.is_empty());
+}
+
+/// Two nodes of one person, each with its own key: each proves its own, and the vouch says whose it
+/// is, so they sync as one person's nodes do
+#[test]
+fn a_persons_nodes_know_each_other_by_their_vouches() {
+    let k = SigningKey::from_bytes(&[9; 32]);
+    let (x, y) = (chat(&k, "x", 5), chat(&k, "y", 5));
+    let mut net = Net::default();
+    let (a, b) = (net.add_node(Mem::new(1, true), 11), net.add_node(Mem::new(1, true), 12));
+    x.iter().for_each(|ev| net.post(a, ev));
+    y.iter().for_each(|ev| net.post(b, ev));
+    net.connect(a, b);
+    assert!(net.closed.is_empty(), "{:?}", net.closed);
+    assert!(net.peers[a].app.holds(&y) && net.peers[b].app.holds(&x));
+    // the app is told whose the peer is
+    let me = net.peers[a].app.me();
+    assert_eq!(net.peers[a].sync.peers()[0].key, Some(me));
+}
+
+/// Someone else's node: a rule that names the person covers any node of theirs, and only what it
+/// names. One whose key nobody vouches for is just that key
+#[test]
+fn a_rule_names_a_person_not_their_node() {
+    let k = SigningKey::from_bytes(&[9; 32]);
+    let (x, y) = (chat(&k, "x", 5), chat(&k, "y", 5));
+    let mut net = Net::default();
+    let (a, tova) = (net.add_node(Mem::new(1, true), 11), net.add_node(Mem::new(2, true), 12));
+    x.iter().chain(&y).for_each(|ev| net.post(a, ev));
+    let (me, her) = (net.peers[a].app.me(), net.peers[tova].app.me());
+    let mine = me.clone();
+    net.peers[a].app.rules.entry(x[0].0.clone()).or_default().insert(her);
+    net.peers[tova].app.rules.entry(x[0].0.clone()).or_default().insert(me);
+    net.connect(tova, a);
+    assert!(net.peers[tova].app.holds(&x));
+    assert_eq!(net.peers[tova].app.events.len(), x.len(), "nothing of y");
+
+    // her node's key with no vouch
+    let mut stray = Mem::new(2, true);
+    stray.node = Some(SigningKey::from_bytes(&[12; 32]));
+    // it would sync with me, so it's a that has to catch it
+    stray.rules.entry(x[0].0.clone()).or_default().insert(mine);
+    let stray = net.add(stray);
+    net.connect(stray, a);
+    assert!(net.peers[stray].app.events.is_empty());
+    assert!(net.closed.iter().any(|(p, _, why)| *p == a && why.contains("doesn't sync with")), "{:?}", net.closed);
+}
+
+/// What a peer sends by hand on a connection it opened, and why the other side hung up, if it did
+fn says(net: &mut Net, to: usize, payloads: &[Vec<u8>]) -> Option<String> {
+    let conn = format!("hand{}", net.closed.len());
+    let p = &mut net.peers[to];
+    p.sync.open(&mut p.app, &conn, false);
+    for payload in payloads {
+        let mut frame = format!("{}\n", payload.len()).into_bytes();
+        frame.extend_from_slice(payload);
+        let out = p.sync.receive(&mut p.app, &conn, &frame);
+        if let Some((_, why)) = out.close.into_iter().next() {
+            return Some(why);
+        }
+    }
+    None
+}
+
+fn hello(key: &SigningKey, vouch: &[u8]) -> Vec<u8> {
+    let mut h = format!("hello {} aa\n", public(key)).into_bytes();
+    h.extend_from_slice(vouch);
+    h
+}
+
+/// A vouch is public, so having one isn't enough: it counts only for the key it names, which the
+/// peer must still prove, and only if the person signed it
+#[test]
+fn a_vouch_cant_be_borrowed_or_made_up() {
+    let [me, node, thief] = [1, 11, 66].map(|n| SigningKey::from_bytes(&[n; 32]));
+    let mut net = Net::default();
+    let a = net.add_node(Mem::new(1, true), 10);
+    let mine = vouch(&me, &node);
+
+    // my node's vouch, beside the thief's key
+    assert!(says(&mut net, a, &[hello(&thief, &mine)]).unwrap().contains("for another key"));
+    // my node's key and its vouch, without the key to sign with
+    let nonce = |net: &Net| format!("{:032x}", net.peers[a].app.nonces + 1);
+    let auth = |k: &SigningKey, nonce: String| format!("auth {}", hex(&k.sign(format!("ntwk-sync 1 {nonce}").as_bytes()).to_bytes())).into_bytes();
+    let forged = auth(&thief, nonce(&net));
+    assert!(says(&mut net, a, &[hello(&node, &mine), forged]).unwrap().contains("doesn't verify"));
+    // a vouch in my name that the thief signed
+    let mut made_up = vouch(&me, &thief);
+    let id = ntwk_event::id_of(&made_up[64..]);
+    made_up[..64].copy_from_slice(&thief.sign(ntwk_event::to_sign(&id).as_bytes()).to_bytes());
+    assert!(says(&mut net, a, &[hello(&thief, &made_up)]).unwrap().contains("didn't sign"));
+    // the real thing, by hand: these frames do work
+    let real = auth(&node, nonce(&net));
+    assert_eq!(says(&mut net, a, &[hello(&node, &mine), real]), None);
+}
+
+/// A peer that proved its own key can't then claim to be someone else
+#[test]
+fn a_peer_says_who_it_is_once() {
+    let [me, node, tova] = [1, 11, 2].map(|n| SigningKey::from_bytes(&[n; 32]));
+    let mut net = Net::default();
+    let a = net.add_node(Mem::new(1, true), 10);
+    net.peers[a].app.rules.entry("shared".to_string()).or_default().insert(public(&tova));
+    let nonce = format!("{:032x}", net.peers[a].app.nonces + 1);
+    let auth = format!("auth {}", hex(&tova.sign(format!("ntwk-sync 1 {nonce}").as_bytes()).to_bytes())).into_bytes();
+    let plain = format!("hello {} aa", public(&tova)).into_bytes();
+    let why = says(&mut net, a, &[plain, auth, hello(&node, &vouch(&me, &node))]);
+    assert!(why.as_deref().unwrap_or("").contains("a second one"), "{why:?}");
 }

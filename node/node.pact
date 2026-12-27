@@ -31,6 +31,12 @@ record admitted {
     pos: u64,
 }
 
+// the node's own key: the keys handler's name for it, and its public half (`ed25519:` and 64 hex)
+record node-key {
+    name: string,
+    key: string,
+}
+
 variant admit-error {
     malformed(string),
     bad-signature,
@@ -58,6 +64,11 @@ variant filesystem-error {
 imports {
     theater:simple/self {
         log: func(msg: string),
+        self: func() -> string,
+    }
+    theater:simple/keys {
+        key-new: func(name: string) -> result<string, string>,
+        public: func(name: string) -> result<string, string>,
     }
     theater:simple/filesystem {
         read-file: func(path: string) -> result<list<u8>, filesystem-error>,
@@ -80,4 +91,5 @@ exports {
     ntwk:core/ntwk-node.watch: func(watcher: string, ntwks: option<list<string>>, since: option<u64>) -> result<string, node-error>,
     ntwk:core/ntwk-node.unwatch: func(watch-id: string) -> result<_, node-error>,
     ntwk:core/ntwk-node.head: func() -> u64,
+    ntwk:core/ntwk-node.key: func() -> result<node-key, node-error>,
 }

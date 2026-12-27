@@ -11,8 +11,9 @@
 //! ```
 //!
 //! Under `home`: `node/`, the node's events and log. Each actor gets the filesystem it's granted
-//! under `home`, and nothing above it. Keys are one folder per person, not per node, so every host
-//! of mine signs as me: `$NTWK_KEYS`, or `~/.local/share/ntwk/keys` (see [`default_keys`]).
+//! under `home`, and nothing above it. Keys are in one folder per person, so every host of mine has
+//! my key: `$NTWK_KEYS`, or `~/.local/share/ntwk/keys` (see [`default_keys`]). The node's own key is
+//! there too, by a name the node keeps in its folder: [`Host::node_key`] (docs/NODE-KEYS.md).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,6 +34,7 @@ use theater_handler_message_server::MessageServerHandler;
 use theater_handler_random::{RandomHandler, RandomHandlerConfig};
 use theater_handler_rpc::RpcHandler;
 use theater_handler_self::{SelfHandler, SelfHostConfig};
+use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
 /// The node, built from ../node (build.rs finds it)
@@ -113,12 +115,31 @@ impl Builder {
             }
         });
         let mut host = Host { home, tx, router, node: TheaterId::generate(), node_handle: None };
-        let handlers = vec![HandlerConfig::unit("self"), host.fs("node"), HandlerConfig::unit("message-server")];
+        // it names its key itself, on its first start: any of the names nodes give theirs
+        let handlers = vec![HandlerConfig::unit("self"), host.fs("node"), HandlerConfig::unit("message-server"), keys(&["ntwk-node-*"])];
         let (node, handle) = host.spawn("ntwk-node", NODE_WASM, handlers).await?;
         host.node = node;
         host.node_handle = Some(handle);
         Ok(host)
     }
+}
+
+/// A keys grant: the actor may use the keys of these names (`prefix*`: every one that starts so)
+pub fn keys(names: &[&str]) -> HandlerConfig {
+    #[derive(Serialize)]
+    struct Grant<'a> {
+        keys: &'a [&'a str],
+    }
+    HandlerConfig::new("keys", Grant { keys: names })
+}
+
+/// A node's own key (docs/NODE-KEYS.md)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeKey {
+    /// its name in the keys handler: grant it ([`keys`]) to an actor that produces for this node
+    pub name: String,
+    /// its public half, as events name it: `ed25519:` and 64 hex
+    pub key: String,
 }
 
 /// A running runtime with a node in it
@@ -139,6 +160,22 @@ impl Host {
     /// The node's actor id: what an app calls `ntwk:core/ntwk-node.*` on
     pub fn node(&self) -> TheaterId {
         self.node
+    }
+
+    /// The node's own key. An error if it has none, saying why
+    pub async fn node_key(&self) -> Result<NodeKey, String> {
+        let k = call(self.node_handle(), "ntwk:core/ntwk-node.key", vec![]).await.map_err(|e| format!("the node's key: {e}"))?;
+        let field = |name: &str| match &k {
+            Value::Record { fields, .. } => fields.iter().find_map(|(n, v)| match v {
+                Value::String(s) if n == name => Some(s.clone()),
+                _ => None,
+            }),
+            _ => None,
+        };
+        match (field("name"), field("key")) {
+            (Some(name), Some(key)) => Ok(NodeKey { name, key }),
+            _ => Err(format!("the node's key: {k:?}")),
+        }
     }
 
     pub fn home(&self) -> &Path {

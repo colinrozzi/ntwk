@@ -9,15 +9,19 @@ It refuses an event as `malformed` (not an event in any version), `unknown` (a v
 algorithm it doesn't know: a newer node may take it), `bad-signature` or `too-large` (over 1 MiB).
 
 ```
-src/lib.rs     the actor: admit, get, has, list, watch, unwatch, head
+src/lib.rs     the actor: admit, get, has, list, watch, unwatch, head, key
 node.pact      its types and exports, and the host interfaces it imports
 host/          tests that run it on a real Theater runtime
 ../event/      the event: its encoding and every check on it, with their tests
 ```
 
-It needs the `self`, `filesystem` (read and write) and `message-server` handlers. Under its
-filesystem root it keeps `events/<id>` (the 64-byte signature, then the text) and `log` (a line per
-stored event, in order), and reads the log back when it starts. It won't start on a store from before
+It needs the `self`, `filesystem` (read and write), `message-server` and `keys` handlers. Under its
+filesystem root it keeps `events/<id>` (the 64-byte signature, then the text), `log` (a line per
+stored event, in order), which it reads back when it starts, and `key`, the name of its own key.
+
+It makes that key on its first start, and answers it with `key`
+([docs/NODE-KEYS.md](../docs/NODE-KEYS.md)). Its keys grant is `ntwk-node-*`. Without one, or with its
+key gone, it still stores, and `key` says why it has none. It won't start on a store from before
 `evt 1`: those events can't be carried over, as their authors signed the old ones.
 
 ## Build and test

@@ -84,6 +84,21 @@ missing, as a delivery can't be taken back.
 
 *Decided 2026-12-26 (ticket t-d7b05fc31a9e).*
 
+## A node has its own key, and its person vouches for it
+
+Each node makes a key on its first start. It signs what the node works out, and proves the node to
+its peers. The person's key signs what the person says, and one event that names the node's key: the
+vouch.
+
+**Why:** each producer writes its own output ntwk, so two nodes of one person must be told apart.
+
+**So:** a producer signs with its node's key, never its person's. Policy (who syncs what) is about
+people: a peer counts as whoever vouches for the key it proved. The node still never signs. It
+answers its key's name, and an actor granted that name signs through the keys handler.
+[docs/NODE-KEYS.md](docs/NODE-KEYS.md) has the design.
+
+*Proposed in ticket t-8dfe0479cb21.*
+
 ## Reusable parts are packr packages
 
 Shared pieces (`ntwk-sync`, `ntwk-causal`, `ntwk-client`) are packr packages, composed into actors. An
@@ -159,7 +174,7 @@ to read.
 to ntwk, is the model to build towards, though writing every output is wasteful.
 
 **So:** a chat is an input ntwk, where any signed event can arrive, and an accepting ntwk of its
-valid posts. Each producer writes its own output ntwk, so producers need keys of their own.
+valid posts. Each producer writes its own output ntwk, so producers need keys of their own: their nodes'.
 
 Parenthood is the only order, in the output as in the input. An accept's parents are the event it
 accepts and the accepts of that event's parents. Where a parent was rejected, they're the accepts of

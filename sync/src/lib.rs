@@ -20,7 +20,10 @@
 //! With each peer:
 //!
 //! 1. **hello**: each side says its key and a fresh nonce, then signs the other's nonce, so each
-//!    knows the other holds the key it claims. A key the app doesn't [know](App::knows) is dropped.
+//!    knows the other holds the key it claims. A node's hello can carry its person's vouch for that
+//!    key (docs/NODE-KEYS.md): then the peer is the person's, and theirs is the key the app's policy
+//!    is asked about. Without one, it's the key itself. A key the app doesn't [know](App::knows) is
+//!    dropped.
 //! 2. **subscribe**: each side names the scopes it [offers](App::offer) the other's key. A scope
 //!    both named is active on the connection; nothing outside the active scopes is offered,
 //!    fetched or accepted on it.
@@ -34,7 +37,7 @@
 //! Frames: `<len>\n<payload>`, the payload a word and its arguments:
 //!
 //! ```text
-//! hello <key> <nonce>
+//! hello <key> <nonce>                then, if it has one, LF and its vouch: 64-byte signature, text
 //! auth <signature hex>               over "ntwk-sync 1 <the other side's nonce>"
 //! subscribe <scope>...
 //! range <scope> <prefix|-> <sum> <count>
@@ -55,6 +58,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use ed25519_dalek::{Signature, VerifyingKey};
+use ntwk_event::{hex_of_key, to_sign, vouched};
 
 /// A range with this many ids or fewer is answered with the ids themselves
 pub const LIST_AT: usize = 32;
@@ -158,7 +162,11 @@ impl Out {
 struct Conn {
     buf: Vec<u8>,
     nonce: String,
+    /// the key it claimed, which it proves by signing the nonce
     key: Option<String>,
+    /// whose it is: the person who vouches for that key, or the key itself. What the app's policy
+    /// is asked about
+    whose: Option<String>,
     verified: bool,
     initiator: bool,
     ours: BTreeSet<String>,
@@ -180,7 +188,7 @@ impl Conn {
 #[derive(Debug, Clone)]
 pub struct PeerState {
     pub conn: String,
-    /// its key, once it proved it
+    /// whose it is, once it proved its key: the person who vouches for it, or the key itself
     pub key: Option<String>,
     pub initiator: bool,
     /// the scopes active on it
@@ -193,6 +201,8 @@ pub struct Sync {
     conns: BTreeMap<String, Conn>,
     /// events a peer sent, by the connection they came on: not pushed back to it
     came_from: BTreeMap<String, String>,
+    /// this side's vouch, an event file: every hello carries it
+    vouch: Option<Vec<u8>>,
 }
 
 fn is_hex(s: &str) -> bool {
@@ -234,9 +244,32 @@ fn verify(key: &str, msg: &[u8], sig: &[u8]) -> bool {
     VerifyingKey::from_bytes(&k).map_or(false, |k| k.verify_strict(msg, &Signature::from_bytes(&sig)).is_ok())
 }
 
+/// The person and the node a vouch (an event file) ties together, by their keys' hex. Its signature
+/// must be the person's
+fn read_vouch(file: &[u8]) -> Result<(String, String), String> {
+    let (sig, text) = file.split_at_checked(64).ok_or("a vouch cut short")?;
+    let event = ntwk_event::parse(text).map_err(|e| format!("a vouch that isn't an event: {}", e))?;
+    let node = vouched(&event).ok_or("an event that isn't a vouch")?;
+    let (Some(person), Some(node)) = (hex_of_key(&event.author), hex_of_key(&node)) else {
+        return Err("a vouch of an unknown key".to_string());
+    };
+    if !verify(person, to_sign(&event.id).as_bytes(), sig) {
+        return Err("a vouch its person didn't sign".to_string());
+    }
+    Ok((person.to_string(), node.to_string()))
+}
+
 impl Sync {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Carry this vouch (an event file) in every hello from now on: a person's, for the key this side
+    /// proves itself with
+    pub fn vouch(&mut self, file: Vec<u8>) -> Result<(), String> {
+        read_vouch(&file)?;
+        self.vouch = Some(file);
+        Ok(())
     }
 
     /// A connection opened: this side connected (`initiator`) or accepted it. Answers its hello
@@ -248,6 +281,7 @@ impl Sync {
                 buf: Vec::new(),
                 nonce: nonce.clone(),
                 key: None,
+                whose: None,
                 verified: false,
                 initiator,
                 ours: BTreeSet::new(),
@@ -256,7 +290,12 @@ impl Sync {
             },
         );
         let mut out = Out::default();
-        out.frame(conn, format!("hello {} {}", app.key(), nonce).as_bytes());
+        let mut hello = format!("hello {} {}", app.key(), nonce).into_bytes();
+        if let Some(file) = &self.vouch {
+            hello.push(b'\n');
+            hello.extend_from_slice(file);
+        }
+        out.frame(conn, &hello);
         out
     }
 
@@ -330,11 +369,11 @@ impl Sync {
         out
     }
 
-    /// Every connection: its key and active scopes
+    /// Every connection: whose it is and its active scopes
     pub fn peers(&self) -> Vec<PeerState> {
         self.conns
             .iter()
-            .map(|(id, c)| PeerState { conn: id.clone(), key: c.key.clone().filter(|_| c.verified), initiator: c.initiator, scopes: c.active().cloned().collect() })
+            .map(|(id, c)| PeerState { conn: id.clone(), key: c.whose.clone().filter(|_| c.verified), initiator: c.initiator, scopes: c.active().cloned().collect() })
             .collect()
     }
 
@@ -364,7 +403,7 @@ impl Sync {
 
     fn subscribe(&mut self, app: &mut impl App, conn: &str, out: &mut Out) {
         let Some(c) = self.conns.get_mut(conn) else { return };
-        let Some(key) = c.key.clone().filter(|_| c.verified) else { return };
+        let Some(key) = c.whose.clone().filter(|_| c.verified) else { return };
         let new: Vec<String> = app.offer(&key).into_iter().filter(|s| is_scope(s) && !c.ours.contains(s)).collect();
         c.ours.extend(new.iter().cloned());
         for batch in new.chunks(64) {
@@ -394,12 +433,33 @@ impl Sync {
 
         match word {
             "hello" => {
-                let (key, nonce) = text()?.split_once(' ').ok_or("hello: wants a key and a nonce")?;
+                // the vouch is an event file, not text
+                let (line, vouch) = match rest.iter().position(|&b| b == b'\n') {
+                    Some(nl) => (&rest[..nl], Some(&rest[nl + 1..])),
+                    None => (rest, None),
+                };
+                let line = core::str::from_utf8(line).map_err(|_| "hello: not text")?;
+                let (key, nonce) = line.split_once(' ').ok_or("hello: wants a key and a nonce")?;
                 if !is_id(key) || nonce.is_empty() || nonce.len() > 64 || !is_hex(nonce) {
                     return Err("hello: a bad key or nonce".to_string());
                 }
+                let whose = match vouch {
+                    Some(file) => {
+                        let (person, node) = read_vouch(file).map_err(|e| format!("hello: {}", e))?;
+                        if node != key {
+                            return Err("hello: a vouch for another key".to_string());
+                        }
+                        person
+                    }
+                    None => key.to_string(),
+                };
                 if let Some(c) = self.conns.get_mut(conn) {
+                    // who it is, it says once: a later hello would claim a key it never proved
+                    if c.key.is_some() {
+                        return Err("hello: a second one".to_string());
+                    }
                     c.key = Some(key.to_string());
+                    c.whose = Some(whose);
                 }
                 let sig = app.sign(format!("ntwk-sync 1 {}", nonce).as_bytes())?;
                 out.frame(conn, format!("auth {}", hex(&sig)).as_bytes());
@@ -412,8 +472,9 @@ impl Sync {
                 if !verify(&key, format!("ntwk-sync 1 {}", c.nonce).as_bytes(), &sig) {
                     return Err("auth: a signature that doesn't verify".to_string());
                 }
-                if !app.knows(&key) {
-                    return Err(format!("{}: a key this side doesn't sync with", &key[..8]));
+                let whose = c.whose.clone().ok_or("auth before hello")?;
+                if !app.knows(&whose) {
+                    return Err(format!("{}: a key this side doesn't sync with", &whose[..8]));
                 }
                 self.conns.get_mut(conn).unwrap().verified = true;
                 self.subscribe(app, conn, out);
@@ -421,7 +482,7 @@ impl Sync {
             }
             _ if !verified => Err(format!("{} before the handshake", word)),
             "subscribe" => {
-                let key = self.conns.get(conn).and_then(|c| c.key.clone()).unwrap_or_default();
+                let key = self.conns.get(conn).and_then(|c| c.whose.clone()).unwrap_or_default();
                 let scopes: Vec<String> = text()?.split(' ').filter(|s| is_scope(s)).take(MAX_NAMES).map(|s| s.to_string()).collect();
                 let offered: BTreeSet<String> = app.offer(&key).into_iter().collect();
                 let mut took_up = false;

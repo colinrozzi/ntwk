@@ -78,7 +78,7 @@
         ntwk-sync = wasm {
           name = "ntwk-sync";
           dir = ./sync/package;
-          files = ./sync;
+          files = lib.fileset.union event ./sync;
           lib-name = "ntwk_sync_package";
         };
         ntwk-causal = wasm {

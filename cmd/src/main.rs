@@ -5,10 +5,12 @@
 //! cli app through `up`'s socket and prints what comes back.
 //!
 //! Everything lives in `$NTWK_HOME`, or `~/.local/share/ntwk`:
-//!   node/   the node's events and log
+//!   node/   the node's events and log, and the name of its key
 //!   cli/    the cli app's names
-//!   keys/   the keys handler's keys; the cli app may use `ntwk-*`
 //!   sock    `up`'s socket
+//!
+//! Keys are apart, in `$NTWK_KEYS` or `~/.local/share/ntwk/keys`: yours, `ntwk-me`, which the cli app
+//! signs with, and each node's own (docs/NODE-KEYS.md).
 //!
 //! The socket: the client writes one line, a JSON array of its words. `up` answers `ok` or `err`
 //! on a line, then text; for `follows`, it goes on writing until the client hangs up.
@@ -23,7 +25,6 @@ use ntwk_host::theater::id::TheaterId;
 use ntwk_host::theater::messages::ActorMessage;
 use ntwk_host::theater::pack_bridge::{Value, ValueType};
 use ntwk_host::MessageRouter;
-use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
@@ -96,11 +97,6 @@ async fn client(home: &Path, args: &[String]) -> Result<(), String> {
 
 // ── up ──────────────────────────────────────────────────────────────────────
 
-#[derive(Serialize)]
-struct KeyGrant {
-    keys: Vec<String>,
-}
-
 struct App {
     cli: ActorHandle,
     router: MessageRouter,
@@ -124,7 +120,7 @@ async fn up(home: &Path) -> Result<(), String> {
                 HandlerConfig::unit("self"),
                 host.fs("cli"),
                 HandlerConfig::unit("rpc"),
-                HandlerConfig::new("keys", KeyGrant { keys: vec!["ntwk-me".to_string()] }),
+                ntwk_host::keys(&["ntwk-me"]),
                 HandlerConfig::unit("random"),
             ],
         )

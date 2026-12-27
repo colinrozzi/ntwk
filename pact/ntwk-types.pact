@@ -54,6 +54,12 @@ interface ntwk-types {
         more: bool,
     }
 
+    // the node's own key: the keys handler's name for it, and its public half
+    record node-key {
+        name: string,
+        key: key,
+    }
+
     variant admit-error {
         // the text isn't an event: which line, and why
         malformed(string),

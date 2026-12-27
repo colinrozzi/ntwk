@@ -127,11 +127,15 @@ impl App for Linked {
 
 static SYNC: StateCell<Sync> = StateCell::new();
 
-fn with(f: impl FnOnce(&mut Sync, &mut Linked) -> Out) -> Value {
+fn sync<R>(f: impl FnOnce(&mut Sync) -> R) -> R {
     if !SYNC.is_set() {
         SYNC.set(Sync::new());
     }
-    out(SYNC.with_mut(|s| f(s, &mut Linked)))
+    SYNC.with_mut(f)
+}
+
+fn with(f: impl FnOnce(&mut Sync, &mut Linked) -> Out) -> Value {
+    out(sync(|s| f(s, &mut Linked)))
 }
 
 fn rec(name: &str, fields: Vec<(&str, Value)>) -> Value {
@@ -213,4 +217,14 @@ fn peers() -> Value {
         })
         .collect();
     list("peer", items)
+}
+
+#[export(name = "ntwk:sync/identity.vouch")]
+fn vouch(file: Vec<u8>) -> Value {
+    let r = sync(|s| s.vouch(file));
+    Value::Result {
+        ok_type: ValueType::Tuple(vec![]),
+        err_type: ValueType::String,
+        value: r.map(|_| Box::new(Value::Tuple(vec![]))).map_err(|e| Box::new(Value::String(e))),
+    }
 }

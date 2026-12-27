@@ -2,11 +2,15 @@
 //!
 //! An actor composed of three packages (tools/compose.py): this entry, ntwk-sync (the protocol,
 //! sync/package) and ntwk-client (the node, client/). The entry owns the connections and the
-//! node's watch, and gives the protocol `ntwk:sync/app`: its key, its index and its policy. Its
-//! scopes are state machines, one each, and its policy:
+//! node's watch, and gives the protocol `ntwk:sync/app`: its key, its index and its policy.
 //!
-//! - `sync(sm, keys)`: sync this machine with nodes holding these keys, and with my own nodes (the
-//!   ones holding this syncer's key: every node of mine shares a key folder).
+//! It proves itself with its node's own key, and shows peers my vouch for it (docs/NODE-KEYS.md): an
+//! event that says this node is mine, which it writes to the node each time it starts (the same one).
+//! So the keys its policy is about are people's. Its scopes are state machines, one each, and its
+//! policy:
+//!
+//! - `sync(sm, keys)`: sync this machine with the nodes of these people, and with my own nodes (the
+//!   ones I vouch for).
 //! - `everything(true)`: sync every machine with my own nodes, and take up any machine they have.
 //!
 //! The protocol works on hex: it splits ids by prefix and sums them. So events' ids lose their
@@ -72,10 +76,17 @@ fn sync_refresh() -> Value;
 #[import(module = "ntwk:sync/protocol", name = "peers")]
 fn sync_peers() -> Value;
 
+#[import(module = "ntwk:sync/identity", name = "vouch")]
+fn sync_vouch(file: Vec<u8>) -> Result<(), String>;
+
+#[import(module = "ntwk:client/identity", name = "node-key")]
+fn own_key() -> Value;
+#[import(module = "ntwk:client/identity", name = "vouch")]
+fn node_vouch(person: String) -> Result<Vec<u8>, String>;
 #[import(module = "ntwk:client/node", name = "use")]
 fn node_use(node: String) -> Result<(), String>;
 #[import(module = "ntwk:client/node", name = "key")]
-fn node_key(name: String) -> Result<String, String>;
+fn person_key(name: String) -> Result<String, String>;
 #[import(module = "ntwk:client/node", name = "admit")]
 fn node_admit(file: Vec<u8>) -> Result<String, String>;
 #[import(module = "ntwk:client/node", name = "files")]
@@ -85,8 +96,8 @@ fn node_watch(watcher: String, sms: Value, since: Value) -> Result<String, Strin
 #[import(module = "ntwk:client/events", name = "notification")]
 fn notification(message: Vec<u8>) -> Value;
 
-/// The key a syncer proves itself with: one per key folder, so all my nodes share it
-const KEY: &str = "ntwk-node";
+/// The person's key: one per key folder, so all my nodes are mine by it
+const PERSON: &str = "ntwk-me";
 
 struct Peer {
     address: String,
@@ -94,7 +105,11 @@ struct Peer {
 }
 
 struct State {
-    key: String,
+    /// whose node this is, by hex: the person's key
+    me: String,
+    /// the node's own key: its name, and its hex
+    node_name: String,
+    node: String,
     /// every machine's ids, as the protocol has them: bare hex
     index: BTreeMap<String, BTreeSet<String>>,
     /// who each named machine syncs with, besides my own nodes
@@ -174,7 +189,7 @@ fn unhex(h: &str) -> Option<Vec<u8>> {
     h.as_bytes().chunks(2).map(|p| Some(n(p[0])? << 4 | n(p[1])?)).collect()
 }
 
-/// A syncer's key, as the protocol has it: bare hex
+/// A key, as the protocol has it: bare hex
 fn is_key(x: &str) -> bool {
     x.len() == 64 && x.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -248,12 +263,12 @@ fn connect_all() {
 
 #[export(name = "ntwk:sync/app.key")]
 fn app_key() -> String {
-    STATE.with(|st| st.key.clone())
+    STATE.with(|st| st.node.clone())
 }
 
 #[export(name = "ntwk:sync/app.sign")]
 fn app_sign(data: Vec<u8>) -> Result<Vec<u8>, String> {
-    let sig = key_sign(KEY.to_string(), data)?;
+    let sig = key_sign(STATE.with(|st| st.node_name.clone()), data)?;
     unhex(&sig).filter(|b| b.len() == 64).ok_or_else(|| "sign: not 64 bytes".to_string())
 }
 
@@ -264,14 +279,14 @@ fn app_nonce() -> String {
 
 #[export(name = "ntwk:sync/app.knows")]
 fn app_knows(key: String) -> bool {
-    STATE.with(|st| key == st.key || st.rules.values().any(|ks| ks.contains(&key)))
+    STATE.with(|st| key == st.me || st.rules.values().any(|ks| ks.contains(&key)))
 }
 
 #[export(name = "ntwk:sync/app.offer")]
 fn app_offer(key: String) -> Vec<String> {
     STATE.with(|st| {
-        let mut out: BTreeSet<String> = st.rules.iter().filter(|(_, ks)| key == st.key || ks.contains(&key)).map(|(sm, _)| sm.clone()).collect();
-        if key == st.key && st.everything {
+        let mut out: BTreeSet<String> = st.rules.iter().filter(|(_, ks)| key == st.me || ks.contains(&key)).map(|(sm, _)| sm.clone()).collect();
+        if key == st.me && st.everything {
             out.extend(st.index.keys().cloned());
         }
         out.into_iter().collect()
@@ -282,7 +297,7 @@ fn app_offer(key: String) -> Vec<String> {
 fn app_take_up(key: String, scope: String) -> bool {
     // my own node, syncing everything: its machines are mine to sync too
     STATE.with_mut(|st| {
-        if key == st.key && st.everything && is_id(&scope) {
+        if key == st.me && st.everything && is_id(&scope) {
             st.index.entry(scope).or_default();
             return true;
         }
@@ -367,17 +382,23 @@ fn init(_config: Value) -> Value {
 fn setup(node: String, listen: String) -> Value {
     let r = (|| {
         node_use(node)?;
-        let key = node_key(KEY.to_string())?;
-        let key = hex_of_key(&key).ok_or("the node key isn't an ed25519 key")?.to_string();
-        STATE.set(State { key: key.clone(), index: BTreeMap::new(), rules: BTreeMap::new(), everything: false, peers: Vec::new() });
+        let own = match own_key() {
+            Value::Result { value: Ok(v), .. } => *v,
+            Value::Result { value: Err(e), .. } => return Err(format!("the node's key: {}", text(Some(&e)))),
+            other => return Err(format!("the node's key: {:?}", other)),
+        };
+        let bare = |key: &str| hex_of_key(key).map(|h| h.to_string()).ok_or_else(|| format!("{} isn't an ed25519 key", key));
+        let (me, node) = (bare(&person_key(PERSON.to_string())?)?, bare(&text(field(&own, "key")))?);
+        sync_vouch(node_vouch(PERSON.to_string())?)?;
+        STATE.set(State { me: me.clone(), node_name: text(field(&own, "name")), node: node.clone(), index: BTreeMap::new(), rules: BTreeMap::new(), everything: false, peers: Vec::new() });
         register()?;
         // every event, from the first: the index
         let every = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
         node_watch(self_id(), every, since)?;
         tcp_listen(listen.clone()).map_err(|e| format!("listening on {}: {}", listen, e))?;
-        log(format!("ntwk-syncer: {} on {}", &key[..8], listen));
-        Ok(Value::String(key))
+        log(format!("ntwk-syncer: node {} of {} on {}", &node[..8], &me[..8], listen));
+        Ok(Value::String(me))
     })();
     answer(r, ValueType::String)
 }
@@ -437,7 +458,7 @@ fn status() -> Value {
         None => "not connected".to_string(),
     };
     let mut out = STATE.with(|st| {
-        let mut out = format!("key {}\n", st.key);
+        let mut out = format!("key {}\nnode {}\n", st.me, st.node);
         out.push_str(&format!("everything with my own nodes: {}\n", if st.everything { "yes" } else { "no" }));
         for (sm, ids) in &st.index {
             let with = match st.rules.get(sm) {

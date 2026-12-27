@@ -2,7 +2,7 @@
 //!
 //! A host that wants its node kept in step with others registers [`tcp_template`] (with any other
 //! addresses its own actors listen on), starts, then calls [`start`]. The syncer (actor/) does the
-//! work; this side finds peers on this machine through a shared folder, and nudges the syncer to
+//! work, proving itself with the node's own key; this side finds peers on this machine through a shared folder, and nudges the syncer to
 //! reconnect.
 //!
 //! ```ignore
@@ -56,9 +56,9 @@ pub struct Options {
     pub peers_dir: Option<PathBuf>,
     /// peers to stay connected to, besides those
     pub peers: Vec<String>,
-    /// sync every state machine with my own nodes (those holding this syncer's key)
+    /// sync every state machine with my own nodes (those my key vouches for: docs/NODE-KEYS.md)
     pub everything: bool,
-    /// state machines to sync, each with the keys whose nodes it syncs with (besides mine)
+    /// state machines to sync, each with the keys (64 hex) of the people whose nodes it syncs with (besides mine)
     pub sync: Vec<(String, Vec<String>)>,
 }
 
@@ -67,11 +67,6 @@ impl Options {
     pub fn local(listen: String) -> Self {
         Options { listen, peers_dir: Some(default_peers_dir()), peers: Vec::new(), everything: true, sync: Vec::new() }
     }
-}
-
-#[derive(Serialize)]
-struct Keys {
-    keys: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -134,6 +129,7 @@ impl Drop for Discovery {
 
 /// Spawn the syncer beside the host's node, and keep it connected
 pub async fn start(host: &Host, opts: Options) -> Result<Syncer, String> {
+    let node_key = host.node_key().await?;
     let (_, handle) = host
         .spawn(
             "ntwk-syncer",
@@ -142,7 +138,8 @@ pub async fn start(host: &Host, opts: Options) -> Result<Syncer, String> {
                 HandlerConfig::unit("self"),
                 HandlerConfig::unit("rpc"),
                 HandlerConfig::new("tcp", Tcp { allowed_listen: vec![opts.listen.clone()] }),
-                HandlerConfig::new("keys", Keys { keys: vec!["ntwk-node".to_string()] }),
+                // the node's, to prove itself with; mine, to vouch for the node
+                ntwk_host::keys(&[&node_key.name, "ntwk-me"]),
                 HandlerConfig::unit("random"),
                 HandlerConfig::unit("message-server"),
             ],
@@ -177,7 +174,8 @@ async fn call(h: &ActorHandle, f: &str, args: Vec<Value>) -> Result<Value, Strin
 }
 
 impl Syncer {
-    /// The key this syncer proves itself with
+    /// Whose node this is, by the person's key (64 hex): what someone else names to sync with it. The
+    /// key it proves itself with is the node's own, [`Host::node_key`]
     pub fn key(&self) -> &str {
         &self.key
     }
@@ -186,7 +184,7 @@ impl Syncer {
         call(&self.handle, "add-peer", vec![Value::String(address.to_string())]).await.map(|_| ())
     }
 
-    /// Sync a state machine with the nodes of these keys (and with my own)
+    /// Sync a state machine with the nodes of these people, by their keys (and with my own)
     pub async fn sync(&self, sm: &str, keys: &[String]) -> Result<(), String> {
         call(&self.handle, "sync", vec![Value::String(sm.to_string()), strings(keys)]).await.map(|_| ())
     }

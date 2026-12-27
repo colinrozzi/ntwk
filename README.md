@@ -37,7 +37,7 @@ ntwk help
 Only actors in the node's runtime can call it, so wherever apps run, a node runs beside them, and
 nodes reach each other by syncing. `ntwk` is a node with a terminal attached: for
 starting one, syncing it with others, and looking inside, not the way apps run. `ntwk up` hosts a
-runtime (ntwk-host) with the node and the cli actor, which signs with a key the keys handler holds;
+runtime (ntwk-host) with the node and the cli actor, which signs with your key, held by the keys handler;
 every other command hands its words to the cli actor through `up`'s socket. Everything lives in
 `$NTWK_HOME`, or `~/.local/share/ntwk`.
 
@@ -165,13 +165,16 @@ and count of its ids under a hex prefix, split 16 ways until a range holds 32 or
 ids themselves) and push each new event from then on. Nothing of any other machine is offered,
 fetched or accepted on that connection. See `sync/src/lib.rs`.
 
-What a machine syncs with is up to its owner: `sync(sm, keys)` syncs it with my own nodes and those
-keys' nodes. Keys are one folder per person (`$NTWK_KEYS`, or `~/.local/share/ntwk/keys`), so every
-node of mine has the same node key, and `ntwk up` syncs everything with them (`everything`), taking
-up any machine they have. Each lists its address in `$NTWK_PEERS` (`~/.local/share/ntwk/peers`) and
+Each node has a key of its own, which it proves itself with, and its person vouches for it with a
+signed event ([docs/NODE-KEYS.md](docs/NODE-KEYS.md)). Your key is in one folder on a machine
+(`$NTWK_KEYS`, or `~/.local/share/ntwk/keys`), so every node there is yours.
+
+What a machine syncs with is up to its owner: `sync(sm, keys)` syncs it with my own nodes and with
+the nodes of the people with those keys. `ntwk up` syncs everything with my own (`everything`),
+taking up any machine they have. Each lists its address in `$NTWK_PEERS` (`~/.local/share/ntwk/peers`) and
 connects to every other one there: two `ntwk up`s in different homes find each other with no
-setup. Someone else's node: `ntwk peer <host:port>`, and `ntwk sync <sm> <their node key>` on each
-side (`ntwk sync` shows a node's key).
+setup. Someone else's node: `ntwk peer <host:port>`, and `ntwk sync <sm> <their key>` on each
+side (`ntwk sync` shows yours on its `key` line).
 
 Not yet: unsubscribing a live connection; encryption; binding the handshake to the connection;
-learning of a machine before syncing it (an invite).
+learning of a machine before syncing it (an invite); withdrawing a vouch.

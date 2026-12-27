@@ -3,7 +3,7 @@
 interface ntwk-node {
     @package: string = "ntwk:core"
 
-    use ntwk-types.{event-id, ntwk-id, pos, signed-event, event-core, page, admit-error, node-error, admitted}
+    use ntwk-types.{event-id, ntwk-id, pos, signed-event, event-core, page, admit-error, node-error, admitted, node-key}
 
     exports {
         // Check what an event alone shows (its text is an event's one encoding, its signature is
@@ -42,5 +42,10 @@ interface ntwk-node {
         // The newest position: a client starting from scratch lists up to here, then watches
         // since it
         head: func() -> pos
+
+        // The node's own key (docs/NODE-KEYS.md): what a producer beside it signs its output with,
+        // through the keys handler, by this name. Failed if it has none, saying why. The node
+        // itself never signs
+        key: func() -> result<node-key, node-error>
     }
 }
