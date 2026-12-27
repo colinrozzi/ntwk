@@ -20,6 +20,22 @@ node. Only actors inside Theater talk to a node.
 
 *Decided 2026-12-20 and 2026-12-21 (CORE.md 3.3, 3.8).*
 
+## A burst is one message
+
+The node tells a watcher about a burst of stored events in one message, not one per event. The message
+says the watch has news; the watcher asks the node for it, and until it has, it isn't sent another.
+
+**Why:** an actor's mailbox holds 100 messages, and a full one blocks its sender. An app that admits
+more than that in one call waits on the node while the node waits on its mailbox: syncing a store of
+more than about 100 events hung for good.
+
+**So:** a watch never has more than one unread message, so no number of events, and no number of
+peers sending them, can fill a mailbox. Anything new that tells an actor something per event has to
+hold to the same.
+
+*Decided 2026-12-27 (ticket t-9925fd2ccef1): one message per burst. That the watcher asks for the
+events is proposed there.*
+
 ## Apps compute state
 
 A state machine's state is whatever its app computes from its events. The node holds the

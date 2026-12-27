@@ -190,8 +190,8 @@ depends on that membership.
 
 ### 3.8 The node: a store that tells you when it grows
 
-The node is a storage tool. It checks what it is given (3.3), keeps it, and **emits a notification
-every time it stores a new event**, so the apps and syncers that rely on it can update. Everything
+The node is a storage tool. It checks what it is given (3.3), keeps it, and **tells its watchers when it
+stores new events**, so the apps and syncers that rely on it can update. Everything
 it does follows from an event's core and its signature, never from its body.
 
 What it offers, over its local door:
@@ -201,13 +201,19 @@ admit <event>             check it (3.3) and store it; answers its id, or why no
 get <id>...               the events, by id
 has <id>...               which of these it holds
 list <sm> [after <pos>]   the ids it holds in a state machine, in the order it stored them
-watch [<sm>...] [<pos>]   a notification for each event stored from now on (or since <pos>):
-                          <pos> <id> <sm>
+watch [<sm>...] [<pos>]   a message when events are stored from now on (or since <pos>)
+news <watch> [after <pos>]  what a watch has: <pos> <id> <sm> <author> <parents>, for each event
 ```
 
 As a Pact interface, for actor clients: `pact/` in this repo (`ntwk-types` and `ntwk-node`). A
 watcher is told by message, not by a call back into it: a watcher that admitted an event while the
 node was calling it would deadlock, each waiting on the other. `node/` implements it, in Rust.
+
+**One message, however many events.** The message only says that a watch has news. The watcher asks
+for it (`news`), and until it has, the node sends that watch no other. A mailbox holds a limited
+number of messages and a full one blocks its sender, so with a message per event, an app that
+admitted a burst of them in one call would deadlock the same way: the node waiting on its mailbox,
+and it on the node. `ntwk-client` does the asking: an app hands it the message and gets the events.
 
 **`watch` resumes.** Each stored event gets the next position in the node's local log (3.4). A
 watcher that restarts, or loses its connection, asks for everything since the last position it saw,

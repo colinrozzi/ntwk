@@ -4,8 +4,8 @@
 //! event's one encoding (event/), its id is the hash of the text, its signature is its author's over
 //! `evt-sig <id>`. It doesn't ask for the parents, or the genesis: whether they exist is the
 //! reader's to find out. It reads only an event's core (`ntwk`, `author`, `parent`s), never its
-//! body. Every stored event gets the next position in the node's local log; `list` and `watch`
-//! resume from a position.
+//! body. Every stored event gets the next position in the node's local log; `list`, `watch` and
+//! `news` resume from a position.
 //!
 //! On disk, under the filesystem handler's root:
 //!   events/<id>   the signature (64 bytes), then the text
@@ -69,8 +69,8 @@ fn send(actor_id: String, msg: Vec<u8>) -> Result<(), String>;
 const MAX_TEXT: usize = 1 << 20;
 /// The most entries one `list` page holds
 const MAX_PAGE: usize = 256;
-/// The most events one notification message carries
-const MAX_BATCH: usize = 64;
+/// The most entries one `news` page holds
+const MAX_NEWS: usize = 64;
 
 // ── the node's state ────────────────────────────────────────────────────────
 
@@ -93,6 +93,10 @@ impl Core {
 struct Watch {
     watcher: String,
     ntwks: Option<BTreeSet<String>>,
+    /// what it was asked to start after: where its first `news` begins
+    since: u64,
+    /// it has a message it hasn't answered with `news` yet: it isn't sent another
+    told: bool,
 }
 
 /// The node's own key: its name in the keys handler, and its public half as events name it
@@ -159,6 +163,16 @@ fn stored_value(pos: u64, c: &Core) -> Value {
     Value::Record {
         type_name: "stored".to_string(),
         fields: vec![("pos".to_string(), Value::U64(pos)), ("core".to_string(), core_value(c))],
+    }
+}
+
+fn page(entries: Vec<Value>, more: bool) -> Value {
+    Value::Record {
+        type_name: "page".to_string(),
+        fields: vec![
+            ("entries".to_string(), Value::List { elem_type: ValueType::Record("stored".to_string()), items: entries }),
+            ("more".to_string(), Value::Bool(more)),
+        ],
     }
 }
 
@@ -299,17 +313,24 @@ fn own_key() -> Result<NodeKey, String> {
 
 // ── notifications ───────────────────────────────────────────────────────────
 
-/// One message to a watcher: `ntwk-stored <watch-id>`, then a line per event:
-/// `<pos> <id> <ntwk|-> <author> <parent,...|->`
-fn notify(watch_id: &str, watcher: &str, entries: &[(u64, Core)]) {
-    for batch in entries.chunks(MAX_BATCH) {
-        let mut msg = format!("ntwk-stored {}\n", watch_id);
-        for (pos, c) in batch {
-            msg.push_str(&format!("{} {}", pos, log_line(c)));
-        }
-        if let Err(e) = send(watcher.to_string(), msg.into_bytes()) {
-            log(format!("ntwk-node: watch {}: send to {} failed: {}", watch_id, watcher, e));
-        }
+/// Tell a watcher its watch has news: `ntwk-stored <watch-id>`. What it is, the watcher asks for
+/// (`news`), and until it has, it isn't told again. So however many events come while it's busy,
+/// a watch has one message in its watcher's mailbox: a message per event would fill the mailbox, and
+/// then this would wait on a watcher that waits on the node.
+fn tell(watch_id: &str) {
+    let watcher = NODE.with_mut(|n| n.watches.get_mut(watch_id).filter(|w| !w.told).map(|w| {
+        w.told = true;
+        w.watcher.clone()
+    }));
+    let Some(watcher) = watcher else { return };
+    if let Err(e) = send(watcher.clone(), format!("ntwk-stored {}\n", watch_id).into_bytes()) {
+        log(format!("ntwk-node: watch {}: send to {} failed: {}", watch_id, watcher, e));
+        // it has no message to answer: the next event tries again
+        NODE.with_mut(|n| {
+            if let Some(w) = n.watches.get_mut(watch_id) {
+                w.told = false;
+            }
+        });
     }
 }
 
@@ -399,10 +420,9 @@ fn admit(event: Value) -> Value {
     }
     let pos = NODE.with_mut(|n| n.record(core.clone()));
 
-    let targets: Vec<(String, String)> =
-        NODE.with(|n| n.watches.iter().filter(|(_, w)| wants(w, &core)).map(|(id, w)| (id.clone(), w.watcher.clone())).collect());
-    for (watch_id, watcher) in targets {
-        notify(&watch_id, &watcher, &[(pos, core.clone())]);
+    let targets: Vec<String> = NODE.with(|n| n.watches.iter().filter(|(_, w)| wants(w, &core)).map(|(id, _)| id.clone()).collect());
+    for watch_id in targets {
+        tell(&watch_id);
     }
     ok(ok_t, "admit-error", admitted(&core, true, pos))
 }
@@ -465,21 +485,11 @@ fn list(ntwk: String, after: Value, limit: u32) -> Value {
         let entries: Vec<Value> = take.iter().map(|&p| stored_value(p, n.core_at(p))).collect();
         (entries, start + take.len() < positions.len())
     });
-    ok(
-        ok_t,
-        "node-error",
-        Value::Record {
-            type_name: "page".to_string(),
-            fields: vec![
-                ("entries".to_string(), Value::List { elem_type: ValueType::Record("stored".to_string()), items: entries }),
-                ("more".to_string(), Value::Bool(more)),
-            ],
-        },
-    )
+    ok(ok_t, "node-error", page(entries, more))
 }
 
-/// From now on, send `watcher` a message for each event stored in these ntwks (none: every
-/// one); with `since`, first every one stored after that position. Answers the watch's id.
+/// From now on, tell `watcher` by message when events are stored in these ntwks (none: in any);
+/// with `since`, of those stored after that position too. Answers the watch's id, to ask `news` of.
 #[export(name = "ntwk:core/ntwk-node.watch")]
 fn watch(watcher: String, ntwks: Value, since: Value) -> Value {
     let ok_t = ValueType::String;
@@ -496,21 +506,46 @@ fn watch(watcher: String, ntwks: Value, since: Value) -> Value {
         Some(None) => None,
         _ => return node_failed(ok_t, "since: wants option<u64>".to_string()),
     };
-    let w = Watch { watcher: watcher.clone(), ntwks };
-    let (watch_id, backlog) = NODE.with_mut(|n| {
+    let (watch_id, behind) = NODE.with_mut(|n| {
         let watch_id = format!("w{}", n.next_watch);
         n.next_watch += 1;
-        let backlog: Vec<(u64, Core)> = match since {
-            Some(p) => n.log.iter().enumerate().skip(p as usize).filter(|(_, c)| wants(&w, c)).map(|(i, c)| (i as u64 + 1, c.clone())).collect(),
-            None => Vec::new(),
-        };
+        let w = Watch { watcher, ntwks, since: since.unwrap_or(n.log.len() as u64), told: false };
+        let behind = n.log.iter().skip(w.since as usize).any(|c| wants(&w, c));
         n.watches.insert(watch_id.clone(), w);
-        (watch_id, backlog)
+        (watch_id, behind)
     });
-    if !backlog.is_empty() {
-        notify(&watch_id, &watcher, &backlog);
+    if behind {
+        tell(&watch_id);
     }
     ok(ok_t, "node-error", Value::String(watch_id))
+}
+
+/// What a watch has after a position (none: from where it started), oldest first, at most
+/// `MAX_NEWS`. This answers the message that told its watcher: the next event sends another, or, if
+/// there's more already, this does.
+#[export(name = "ntwk:core/ntwk-node.news")]
+fn news(watch_id: String, after: Value) -> Value {
+    let ok_t = ValueType::Record("page".to_string());
+    let after = match as_opt(&after) {
+        Some(Some(Value::U64(p))) => Some(*p),
+        Some(None) => None,
+        _ => return node_failed(ok_t, "after: wants option<u64>".to_string()),
+    };
+    let found = NODE.with_mut(|n| {
+        let w = n.watches.get_mut(&watch_id)?;
+        w.told = false;
+        let after = after.unwrap_or(w.since) as usize;
+        let mut unread = n.log.iter().enumerate().skip(after).filter(|(_, c)| wants(w, c));
+        let entries: Vec<Value> = unread.by_ref().take(MAX_NEWS).map(|(i, c)| stored_value(i as u64 + 1, c)).collect();
+        Some((entries, unread.next().is_some()))
+    });
+    let Some((entries, more)) = found else {
+        return err(ok_t, "node-error", "no-such-watch", 1, vec![Value::String(watch_id)]);
+    };
+    if more {
+        tell(&watch_id);
+    }
+    ok(ok_t, "node-error", page(entries, more))
 }
 
 #[export(name = "ntwk:core/ntwk-node.unwatch")]

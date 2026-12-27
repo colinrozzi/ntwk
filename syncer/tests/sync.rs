@@ -93,7 +93,12 @@ impl Peer {
 
 /// Wait until every peer's node holds `n` events
 async fn until_all_hold(peers: &[&Peer], n: u64) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // a node that's stuck doesn't answer `head` either
+    tokio::time::timeout(Duration::from_secs(60), all_hold(peers, n)).await.unwrap_or_else(|_| panic!("a node or a syncer doesn't answer, waiting for {n} events"))
+}
+
+async fn all_hold(peers: &[&Peer], n: u64) {
+    let deadline = Instant::now() + Duration::from_secs(40);
     loop {
         let mut heads = Vec::new();
         for p in peers {
@@ -154,6 +159,26 @@ async fn two_nodes_reconcile_then_push() {
     let from_a = event(&colin, Some(&lobby.0), "pushed from a");
     a.admit(&from_a).await;
     until_all_hold(&[&a, &b], 123 + 2 * VOUCH).await;
+}
+
+/// A fresh node takes a whole store at once: many times what an actor's mailbox holds (100), so a
+/// message per event would fill it while its reader waits on the node, and both would stop
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fresh_node_syncs_a_thousand_events() {
+    let keys = tempfile::tempdir().unwrap();
+    let (a, b) = (peer(keys.path()).await, peer(keys.path()).await);
+    let k = SigningKey::from_bytes(&[5; 32]);
+    let g = event(&k, None, "kind chat\nname big\n");
+    a.admit(&g).await;
+    for i in 0..1000 {
+        a.admit(&event(&k, Some(&g.0), &format!("message {i}"))).await;
+    }
+    b.syncer.add_peer(&a.listen).await.unwrap();
+    until_all_hold(&[&a, &b], 1001 + 2 * VOUCH).await;
+
+    // b's syncer heard of them all, and of what comes after: it pushes it
+    b.admit(&event(&k, Some(&g.0), "after")).await;
+    until_all_hold(&[&a, &b], 1002 + 2 * VOUCH).await;
 }
 
 /// Three nodes in a line, a - b - c: an event made at a reaches c through b

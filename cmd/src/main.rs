@@ -98,6 +98,7 @@ async fn client(home: &Path, args: &[String]) -> Result<(), String> {
 // ── up ──────────────────────────────────────────────────────────────────────
 
 struct App {
+    node: ActorHandle,
     cli: ActorHandle,
     router: MessageRouter,
     syncer: ntwk_syncer::Syncer,
@@ -132,7 +133,7 @@ async fn up(home: &Path) -> Result<(), String> {
     println!("ntwk is up in {}", home.display());
     println!("syncing on {listen}, with every node of yours on this machine");
     println!("in another terminal: ntwk help");
-    let app = Arc::new(App { cli, router, syncer });
+    let app = Arc::new(App { node: host.node_handle().clone(), cli, router, syncer });
     let _host = host;
     loop {
         tokio::select! {
@@ -205,8 +206,21 @@ async fn serve(app: Arc<App>, stream: UnixStream) -> Result<(), String> {
     write.write_all(reply.as_bytes()).await.map_err(|e| e.to_string())
 }
 
+/// The ids in a page of a watch's news, and the position of its last one
+fn ids(page: &Value, last: &mut Option<u64>) -> Vec<Value> {
+    fn field<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
+        let Value::Record { fields, .. } = v else { return None };
+        fields.iter().find(|(n, _)| n == name).map(|(_, v)| v)
+    }
+    let Some(Value::List { items, .. }) = field(page, "entries") else { return Vec::new() };
+    if let Some(Value::U64(pos)) = items.last().and_then(|e| field(e, "pos")) {
+        *last = Some(*pos);
+    }
+    items.iter().filter_map(|e| field(field(e, "core")?, "id").cloned()).collect()
+}
+
 /// Ask the cli app to have the node tell a mailbox of ours about the chat, from its first event,
-/// and print each batch until the client hangs up
+/// and print what's new each time, until the client hangs up
 async fn follows(app: &App, name: &str, mut reader: BufReader<tokio::net::unix::OwnedReadHalf>, mut write: tokio::net::unix::OwnedWriteHalf) -> Result<(), String> {
     let sink = TheaterId::generate();
     let (m_tx, mut m_rx) = mpsc::channel::<ActorMessage>(256);
@@ -219,16 +233,17 @@ async fn follows(app: &App, name: &str, mut reader: BufReader<tokio::net::unix::
         }
     };
     write.write_all(b"ok\n").await.map_err(|e| e.to_string())?;
+    let mut last = None;
     let mut scratch = [0u8; 64];
     let r = loop {
         tokio::select! {
             msg = m_rx.recv() => {
-                let Some(ActorMessage::Send(send)) = msg else { continue };
-                let ids: Vec<Value> = String::from_utf8_lossy(&send.data)
-                    .lines()
-                    .skip(1)
-                    .filter_map(|l| l.split(' ').nth(1).map(|id| Value::String(id.to_string())))
-                    .collect();
+                let Some(ActorMessage::Send(_)) = msg else { continue };
+                let after = Value::Option { inner_type: ValueType::U64, value: last.map(|p| Box::new(Value::U64(p))) };
+                let ids = match ntwk_host::call(&app.node, "ntwk:core/ntwk-node.news", vec![Value::String(watch.clone()), after]).await {
+                    Ok(page) => ids(&page, &mut last),
+                    Err(e) => break Err(e),
+                };
                 let out = match call(&app.cli, "render", vec![Value::List { elem_type: ValueType::String, items: ids }]).await {
                     Ok(v) => text(v),
                     Err(e) => format!("(couldn't show it: {e})\n"),

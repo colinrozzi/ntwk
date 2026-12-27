@@ -5,6 +5,7 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -27,6 +28,8 @@ fn key_public(name: String) -> Result<String, String>;
 fn key_sign(name: String, data: Vec<u8>) -> Result<String, String>;
 
 static NODE: StateCell<String> = StateCell::new();
+/// The last position read of each watch: where its next news starts
+static READ: StateCell<BTreeMap<String, u64>> = StateCell::new();
 
 // ── values ──────────────────────────────────────────────────────────────────
 
@@ -153,6 +156,49 @@ fn files(ids: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
     Ok(out)
 }
 
+fn forget(watch: &str) {
+    if READ.is_set() {
+        READ.with_mut(|r| r.remove(watch));
+    }
+}
+
+/// What a watch has that wasn't read yet. The position moves only when the node's answer is here, so
+/// what a failed call would have read comes with the next one
+fn news(watch: &str) -> Result<Vec<Value>, String> {
+    if !READ.is_set() {
+        READ.set(BTreeMap::new());
+    }
+    let after = READ.with(|r| r.get(watch).copied());
+    let after = Value::Option { inner_type: ValueType::U64, value: after.map(|p| Box::new(Value::U64(p))) };
+    let page = node("news", vec![s(watch), after])?;
+    let Some(Value::List { items, .. }) = field(&page, "entries") else { return Err("news: no entries".to_string()) };
+    if let Some(Value::U64(pos)) = items.last().and_then(|e| field(e, "pos")) {
+        READ.with_mut(|r| r.insert(watch.to_string(), *pos));
+    }
+    Ok(items.iter().filter_map(stored).collect())
+}
+
+/// An event as the node lists it, as this package's `stored`
+fn stored(e: &Value) -> Option<Value> {
+    let core = field(e, "core")?;
+    let id = field(core, "id")?;
+    let sm = match field(core, "ntwk")? {
+        Value::Option { value: Some(n), .. } => &**n,
+        // a genesis: its own id names its ntwk
+        _ => id,
+    };
+    Some(rec(
+        "stored",
+        vec![
+            ("pos", field(e, "pos")?.clone()),
+            ("id", id.clone()),
+            ("sm", sm.clone()),
+            ("author", field(core, "author")?.clone()),
+            ("parents", field(core, "parents")?.clone()),
+        ],
+    ))
+}
+
 // ── events ──────────────────────────────────────────────────────────────────
 
 fn read(text: &[u8]) -> Result<Event<'_>, String> {
@@ -255,13 +301,18 @@ fn events(ids: Vec<String>) -> Value {
 fn watch(watcher: String, sms: Value, since: Value) -> Value {
     // passed through to the node as they came
     string(node("watch", vec![s(&watcher), sms, since]).and_then(|v| match v {
-        Value::String(w) => Ok(w),
+        Value::String(w) => {
+            // a node that restarted gives its watches the same names again
+            forget(&w);
+            Ok(w)
+        }
         other => Err(format!("watch: {:?}", other)),
     }))
 }
 
 #[export(name = "ntwk:client/node.unwatch")]
 fn unwatch(watch: String) -> Value {
+    forget(&watch);
     unit(node("unwatch", vec![s(&watch)]).map(|_| ()))
 }
 
@@ -292,26 +343,8 @@ fn read_export(text: Vec<u8>) -> Value {
 fn notification(message: Vec<u8>) -> Value {
     let none = Value::Option { inner_type: ValueType::Record("notification".to_string()), value: None };
     let Ok(text) = core::str::from_utf8(&message) else { return none };
-    let mut lines = text.lines();
-    let Some(watch) = lines.next().and_then(|l| l.strip_prefix("ntwk-stored ")) else { return none };
-    // `<pos> <id> <ntwk|-> <author> <parent,...|->`
-    let stored: Vec<Value> = lines
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split(' ').collect();
-            let [pos, id, sm, author, parents] = f.as_slice() else { return None };
-            let parents: Vec<String> = if *parents == "-" { Vec::new() } else { parents.split(',').map(|p| p.to_string()).collect() };
-            Some(rec(
-                "stored",
-                vec![
-                    ("pos", Value::U64(pos.parse().ok()?)),
-                    ("id", s(id)),
-                    ("sm", s(if *sm == "-" { id } else { sm })),
-                    ("author", s(author)),
-                    ("parents", strings(&parents)),
-                ],
-            ))
-        })
-        .collect();
+    let Some(watch) = text.strip_prefix("ntwk-stored ").map(|w| w.trim_end()) else { return none };
+    let Ok(stored) = news(watch) else { return none };
     let n = rec("notification", vec![("watch", s(watch)), ("stored", Value::List { elem_type: ValueType::Record("stored".to_string()), items: stored })]);
     Value::Option { inner_type: ValueType::Record("notification".to_string()), value: Some(Box::new(n)) }
 }
