@@ -61,19 +61,22 @@ app's job, 3.8).
 
 ### 3.1 Events
 
-An event is a signed text record whose id is the sha256 of its text, as today. Its core holds only
-what the node needs to check, store and list it:
+An event is a signed text record whose id is the hash of its text. Its core holds only what the node
+needs to check, store and list it. [proposals/NTWKS.md](proposals/NTWKS.md) has the format as built,
+each rule and why:
 
 ```
-ntwk 1                       the format's version
+evt 1                        what it is, and its format's version
+ntwk <genesis id>            the ntwk it's in (absent on a genesis)
 author <key>
-sm <genesis id>              the state machine it belongs to (absent on a genesis)
-parent <id>                  zero or more, in any state machine
+parent <id>                  one or more, in any ntwk (none on a genesis)
 body <len>
 ...
 ```
 
-and the signature beside it, as now. That is the whole core. **Every edge is a parent**; the node
+and the author's signature over `evt-sig <id>` beside it. That is the whole core. The rest of this
+draft came before that format: its "state machine" is what the format calls a ntwk, and its `sm` is
+the `ntwk` line. **Every edge is a parent**; the node
 keeps them without knowing what they mean.
 
 `sm` is the one piece of meaning in it. The node lists, notifies and grants access per state machine
@@ -110,8 +113,8 @@ a genesis.
 
 ### 3.3 Admission checks the signature, nothing else
 
-The node keeps any event it is given whose signature is good and whose id is the sha256 of its
-text. It does **not** require holding the event's parents (SPEC-node 5 step 6 today), and it does
+The node keeps any event it is given that is well formed and whose signature is good. It judges the
+event alone. It does **not** require holding the event's parents (SPEC-node 5 step 6 today), and it does
 **not** judge who may write (as since 0276). Parents can't be required: as the web of events grows,
 holding every ancestor of everything stops being possible.
 

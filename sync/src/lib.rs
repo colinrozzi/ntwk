@@ -14,6 +14,9 @@
 //! in it, or whatever it likes. Two peers reconcile a scope as one set, so a scope of a thousand
 //! machines costs one exchange when it's in step.
 //!
+//! An **id** here is the 64 hex of an event's id, without its `sha256:`, and a **key** bare hex too:
+//! the protocol splits ids by prefix and sums them. The app takes the name off and puts it back.
+//!
 //! With each peer:
 //!
 //! 1. **hello**: each side says its key and a fresh nonce, then signs the other's nonce, so each

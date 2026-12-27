@@ -65,11 +65,14 @@
           dontFixup = true;
         });
 
+        # the crate all of them read and write events with
+        event = lib.fileset.unions [ ./event/Cargo.toml ./event/src ];
+
         ntwk-node = wasm {
           name = "ntwk-node";
           dir = ./node;
           # not its docs and tests
-          files = lib.fileset.difference ./node (lib.fileset.unions [ ./node/README.md ./node/host ]);
+          files = lib.fileset.union event (lib.fileset.difference ./node (lib.fileset.unions [ ./node/README.md ./node/host ]));
           lib-name = "ntwk_node";
         };
         ntwk-sync = wasm {
@@ -81,6 +84,7 @@
         ntwk-client = wasm {
           name = "ntwk-client";
           dir = ./client;
+          files = lib.fileset.union event ./client;
           lib-name = "ntwk_client";
         };
         # the default syncer's entry, before composing: its name is the crate's, as compose.py puts
@@ -88,6 +92,7 @@
         syncer-entry = wasm {
           name = "ntwk_syncer_actor";
           dir = ./syncer/actor;
+          files = lib.fileset.union event ./syncer/actor;
           lib-name = "ntwk_syncer_actor";
         };
         ntwk-syncer = pkgs.runCommand "ntwk-syncer" { nativeBuildInputs = [ ntwk-compose ]; } ''

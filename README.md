@@ -4,15 +4,19 @@ A network of signed events, grouped into state machines, and the node that keeps
 
 **[PRINCIPLES.md](PRINCIPLES.md)** holds the decisions that shape this project, with the reason for each. Read it before changing how things work.
 
-The core is small on purpose. A **node** is a store: it checks an event's signature and id, keeps
-it, and tells its clients each time it stores one. Everything else is outside it:
+The core is small on purpose. A **node** is a store: it checks what an event alone shows (its
+encoding, id and signature), keeps it, and tells its clients each time it stores one. Everything else is outside it:
 
 - **apps** read the events and compute the state themselves;
 - **syncers** move a state machine's events between nodes: a role an app plays with the sync
   library (`sync/`), or the default syncer (`syncer/`) for a node no app syncs.
 
-An event's core is `author`, `sm` (the state machine it belongs to, named by its genesis's id) and
-`parent`s; everything else is in its body. Order comes from ancestry alone, never arrival.
+An event's core is its `ntwk` (named by its genesis's id), its `author` and its `parent`s; everything
+else is in its body. Order comes from ancestry alone, never arrival. The format, and why it's that
+way, is in [docs/proposals/NTWKS.md](docs/proposals/NTWKS.md); `event/` reads and writes it. The node
+doesn't wait for an event's parents, so a reader has to be ready for ones it doesn't hold.
+
+The code still says "state machine" (`sm`) outside the node, for what is now a ntwk.
 
 ntwk is the next shape of colinrozzi/field and field-node, which keep running the network meanwhile.
 So far: the node, the sync library and default syncer, and `ntwk`, which runs a node and debugs it.

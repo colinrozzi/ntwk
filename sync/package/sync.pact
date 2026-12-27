@@ -1,6 +1,7 @@
 // ntwk-sync as a package (../src/lib.rs says what the protocol does). It does no I/O and imports
 // nothing from the host: link it into an actor, which owns the connections, hands it what arrives
-// and sends what it answers, and provides ntwk:sync/app: its key, its node and its policy.
+// and sends what it answers, and provides ntwk:sync/app: its key, its node and its policy. An
+// event's id is its bare 64 hex here, without `sha256:`; so is a key.
 
 record send {
     conn: string,

@@ -10,8 +10,8 @@ record signed-event {
 
 record event-core {
     id: string,
+    ntwk: option<string>,
     author: string,
-    sm: option<string>,
     parents: list<string>,
 }
 
@@ -36,6 +36,7 @@ variant admit-error {
     bad-signature,
     not-granted(string),
     too-large(u64),
+    unknown(string),
 }
 
 variant node-error {
@@ -75,8 +76,8 @@ exports {
     ntwk:core/ntwk-node.admit: func(event: signed-event) -> result<admitted, admit-error>,
     ntwk:core/ntwk-node.get: func(ids: list<string>) -> result<list<option<signed-event>>, node-error>,
     ntwk:core/ntwk-node.has: func(ids: list<string>) -> result<list<bool>, node-error>,
-    ntwk:core/ntwk-node.list: func(sm: string, after: option<u64>, limit: u32) -> result<page, node-error>,
-    ntwk:core/ntwk-node.watch: func(watcher: string, sms: option<list<string>>, since: option<u64>) -> result<string, node-error>,
+    ntwk:core/ntwk-node.list: func(ntwk: string, after: option<u64>, limit: u32) -> result<page, node-error>,
+    ntwk:core/ntwk-node.watch: func(watcher: string, ntwks: option<list<string>>, since: option<u64>) -> result<string, node-error>,
     ntwk:core/ntwk-node.unwatch: func(watch-id: string) -> result<_, node-error>,
     ntwk:core/ntwk-node.head: func() -> u64,
 }

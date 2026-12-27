@@ -135,9 +135,16 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 name = "ntwk-cli"
 version = "0.1.0"
 dependencies = [
+ "ntwk-event",
  "packr-guest",
- "sha2",
  "theater-guest",
+]
+
+[[package]]
+name = "ntwk-event"
+version = "0.1.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]

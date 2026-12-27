@@ -1,8 +1,9 @@
-# The core event (proposal)
+# The core event
 
 The format of an event in a ntwk, and why it is that way (ticket t-4878dc0f06ad). Colin settled its
-open questions on 2026-12-26. Nothing here is built. It would replace the event in
-[CORE.md](../CORE.md) 3.1, and make its genesis (3.2) a ntwk's, not a state machine's.
+open questions on 2026-12-26. The node takes this event, and `event/` reads and writes it (ticket
+t-0ac5a07afa05); the apps haven't moved to it yet. It replaces the event that was in
+[CORE.md](../CORE.md) 3.1, and makes its genesis (3.2) a ntwk's, not a state machine's.
 
 A **ntwk** is a signed, content-addressed network of events. Each event is in one ntwk.
 

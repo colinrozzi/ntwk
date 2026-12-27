@@ -1,4 +1,5 @@
-//! The ntwk node on a real Theater runtime: admission, reads, paging, watch, and a restart.
+//! The ntwk node on a real Theater runtime: admission and refusals, reads, paging, watch, and a
+//! restart. The events are written out here by hand, not by ntwk-event, to check it too.
 //!
 //! Build the node first: `cd node && cargo build --release --target wasm32-unknown-unknown`.
 
@@ -125,8 +126,8 @@ impl Node {
     }
 
     /// (positions, ids, more)
-    async fn list(&self, sm: &str, after: Option<u64>, limit: u32) -> (Vec<u64>, Vec<String>, bool) {
-        let page = result(self.call("list", vec![s(sm), opt_u64(after), Value::U32(limit)]).await).expect("list");
+    async fn list(&self, ntwk: &str, after: Option<u64>, limit: u32) -> (Vec<u64>, Vec<String>, bool) {
+        let page = result(self.call("list", vec![s(ntwk), opt_u64(after), Value::U32(limit)]).await).expect("list");
         let entries = match field(&page, "entries") {
             Value::List { items, .. } => items.clone(),
             v => panic!("entries: {v:?}"),
@@ -154,22 +155,31 @@ fn key(n: u8) -> SigningKey {
     SigningKey::from_bytes(&[n; 32])
 }
 
+/// The text's id, and the author's signature over `evt-sig <id>`
 fn sign(k: &SigningKey, text: Vec<u8>) -> Event {
-    let id = hex(&Sha256::digest(&text));
-    let sig = k.sign(id.as_bytes()).to_bytes().to_vec();
+    let id = format!("sha256:{}", hex(&Sha256::digest(&text)));
+    let sig = k.sign(format!("evt-sig {id}").as_bytes()).to_bytes().to_vec();
     Event { id, sig, text }
 }
 
-fn event(k: &SigningKey, sm: Option<&str>, parents: &[&str], body: &str) -> Event {
-    let mut t = format!("ntwk 1\nauthor {}\n", hex(k.verifying_key().as_bytes()));
-    if let Some(sm) = sm {
-        t.push_str(&format!("sm {sm}\n"));
-    }
-    for p in parents {
-        t.push_str(&format!("parent {p}\n"));
-    }
-    t.push_str(&format!("body {}\n{body}", body.len()));
-    sign(k, t.into_bytes())
+fn author(k: &SigningKey) -> String {
+    format!("ed25519:{}", hex(k.verifying_key().as_bytes()))
+}
+
+/// An event's text, as given: parents in this order, right or not
+fn text(author: &str, ntwk: Option<&str>, parents: &[&str], body: &str) -> String {
+    let ntwk = ntwk.map(|n| format!("ntwk {n}\n")).unwrap_or_default();
+    let parents: String = parents.iter().map(|p| format!("parent {p}\n")).collect();
+    format!("evt 1\n{ntwk}author {author}\n{parents}body {}\n{body}", body.len())
+}
+
+fn event(k: &SigningKey, ntwk: Option<&str>, parents: &[&str], body: &str) -> Event {
+    sign(k, text(&author(k), ntwk, parents, body).into_bytes())
+}
+
+/// An id no event here has
+fn stranger(byte: &str) -> String {
+    format!("sha256:{}", byte.repeat(32))
 }
 
 // ── values ──────────────────────────────────────────────────────────────────
@@ -277,41 +287,165 @@ async fn admission() {
     assert_eq!(string(field(field(&a, "core"), "id")), genesis.id);
     assert_eq!(admitted(&node.admit(&genesis).await.unwrap()), (false, 1));
 
-    // a post into it, and one whose parent the node has never seen: parents aren't required
     let hi = event(&colin, Some(&genesis.id), &[&genesis.id], "hi");
-    assert_eq!(admitted(&node.admit(&hi).await.unwrap()), (true, 2));
-    let orphan = event(&colin, Some(&genesis.id), &[&"ab".repeat(32)], "from the future");
-    assert_eq!(admitted(&node.admit(&orphan).await.unwrap()), (true, 3));
-
-    // refused: another key's signature, a changed text, bad forms
-    let mut forged = event(&colin, Some(&genesis.id), &[], "forged");
-    forged.sig = key(2).sign(forged.id.as_bytes()).to_bytes().to_vec();
-    assert_eq!(case(&node.admit(&forged).await.unwrap_err()), "bad-signature");
-    let mut changed = event(&colin, Some(&genesis.id), &[], "hello");
-    // the body's last byte, so the text still parses but isn't what was signed
-    *changed.text.last_mut().unwrap() = b'O';
-    assert_eq!(case(&node.admit(&changed).await.unwrap_err()), "bad-signature");
-    for bad in [
-        "ntwk 2\nauthor x\nbody 0\n".to_string(),
-        format!("ntwk 1\nauthor {}\nbody 9\nshort", hex(colin.verifying_key().as_bytes())),
-        format!("ntwk 1\nauthor {}\nparent {}\nsm {}\nbody 0\n", hex(colin.verifying_key().as_bytes()), genesis.id, genesis.id),
-        format!("ntwk 1\nauthor {}\nkind chat\nbody 0\n", hex(colin.verifying_key().as_bytes())),
-    ] {
-        let ev = sign(&colin, bad.clone().into_bytes());
-        assert_eq!(case(&node.admit(&ev).await.unwrap_err()), "malformed", "{bad:?}");
-    }
-    assert_eq!(node.head().await, 3, "nothing refused was stored");
+    let a = node.admit(&hi).await.unwrap();
+    assert_eq!(admitted(&a), (true, 2));
+    let core = field(&a, "core");
+    assert_eq!(string(field(core, "author")), author(&colin));
+    assert_eq!(field(core, "ntwk"), &Value::Option { inner_type: ValueType::String, value: Some(Box::new(s(&genesis.id))) });
+    assert_eq!(field(core, "parents"), &strings(&[&genesis.id]));
 
     // get and has, in the order asked
-    let missing = "cd".repeat(32);
+    let missing = stranger("cd");
     let got = result(node.call("get", vec![strings(&[&hi.id, &missing])]).await).unwrap();
     let Value::List { items, .. } = got else { panic!() };
     let Value::Option { value: Some(ev), .. } = &items[0] else { panic!("hi held") };
     assert_eq!(raw(field(ev, "text")), hi.text);
     assert_eq!(raw(field(ev, "sig")), hi.sig);
     assert!(matches!(&items[1], Value::Option { value: None, .. }));
-    let has = result(node.call("has", vec![strings(&[&missing, &genesis.id, "not an id"])]).await).unwrap();
+    let has = result(node.call("has", vec![strings(&[&missing, &genesis.id, genesis.id.strip_prefix("sha256:").unwrap()])]).await).unwrap();
     assert_eq!(has, Value::List { elem_type: ValueType::Bool, items: vec![Value::Bool(false), Value::Bool(true), Value::Bool(false)] });
+}
+
+/// The node judges an event alone: it takes one whose parents, or genesis, or whole ntwk it has never
+/// seen, at once, lists it and tells its watchers. The parents may come later, or never
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_event_is_admitted_without_its_parents() {
+    let dir = tempfile::tempdir().unwrap();
+    let router = MessageRouter::new();
+    let node = start(dir.path(), router.clone()).await;
+    let colin = key(1);
+    let (me, mut rx) = watcher(&router).await;
+    let none = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
+    result(node.call("watch", vec![s(&me.to_string()), none, opt_u64(None)]).await).unwrap();
+
+    // a chain, given to the node youngest first
+    let genesis = event(&colin, None, &[], "g");
+    let one = event(&colin, Some(&genesis.id), &[&genesis.id], "one");
+    let two = event(&colin, Some(&genesis.id), &[&one.id], "two");
+    for (i, ev) in [&two, &one, &genesis].into_iter().enumerate() {
+        let pos = i as u64 + 1;
+        assert_eq!(admitted(&node.admit(ev).await.unwrap()), (true, pos));
+        assert_eq!(next_note(&mut rx).await.1, vec![(pos, ev.id.clone())], "told of it as it's stored");
+    }
+    quiet(&mut rx).await;
+    let (_, ids, _) = node.list(&genesis.id, None, 10).await;
+    assert_eq!(ids, vec![two.id, one.id.clone(), genesis.id.clone()], "listed in the order stored");
+
+    // parents nobody has, and one in another ntwk
+    let elsewhere = event(&colin, None, &[], "another ntwk");
+    node.admit(&elsewhere).await.unwrap();
+    let mut parents = [stranger("ab"), elsewhere.id.clone(), one.id.clone()];
+    parents.sort();
+    let mixed = event(&colin, Some(&genesis.id), &[&parents[0], &parents[1], &parents[2]], "derived");
+    assert_eq!(admitted(&node.admit(&mixed).await.unwrap()), (true, 5));
+
+    // the ntwk line is a claim: the node files by it and doesn't check it
+    let astray = event(&colin, Some(&stranger("cd")), &[&one.id], "not really there");
+    assert_eq!(admitted(&node.admit(&astray).await.unwrap()), (true, 6));
+    assert_eq!(node.list(&stranger("cd"), None, 10).await.1, vec![astray.id]);
+}
+
+/// Every reason the node has to refuse an event, and that a refused one leaves nothing behind
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refusals() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = start(dir.path(), MessageRouter::new()).await;
+    let colin = key(1);
+    let me = author(&colin);
+    let (n, p, q) = (stranger("aa"), stranger("bb"), stranger("cc"));
+    let refused = async |ev: &Event| case(&node.admit(ev).await.unwrap_err());
+
+    // the signature: another key's; the author's of the bare id, of another word, with an LF, of
+    // another event; cut short; and an event changed after it was signed
+    let good = event(&colin, Some(&n), &[&p], "hello");
+    let with = |sig: Vec<u8>| Event { id: good.id.clone(), sig, text: good.text.clone() };
+    let signs = |k: &SigningKey, what: String| with(k.sign(what.as_bytes()).to_bytes().to_vec());
+    let hex_id = good.id.strip_prefix("sha256:").unwrap();
+    for bad in [
+        signs(&key(2), format!("evt-sig {}", good.id)),
+        signs(&colin, good.id.clone()),
+        signs(&colin, hex_id.to_string()),
+        signs(&colin, format!("evt-sig {hex_id}")),
+        signs(&colin, format!("evt-sig {}\n", good.id)),
+        signs(&colin, format!("evt-sig  {}", good.id)),
+        signs(&colin, format!("ntwk-sync {}", good.id)),
+        with(event(&colin, Some(&n), &[&p], "other").sig),
+        with(good.sig[..63].to_vec()),
+        with(Vec::new()),
+    ] {
+        assert_eq!(refused(&bad).await, "bad-signature");
+    }
+    let mut changed = event(&colin, Some(&n), &[&p], "hello");
+    *changed.text.last_mut().unwrap() = b'O';
+    assert_eq!(refused(&changed).await, "bad-signature");
+    // an author who isn't the signer
+    let claimed = sign(&key(2), text(&me, Some(&n), &[&p], "x").into_bytes());
+    assert_eq!(refused(&claimed).await, "bad-signature");
+
+    // malformed, each well signed (event/tests has every rule; these show the node applies them)
+    let ok = text(&me, Some(&n), &[&p, &q], "hi");
+    let bare = hex(colin.verifying_key().as_bytes());
+    for bad in [
+        // the genesis rule
+        text(&me, Some(&n), &[], "hi"),
+        text(&me, None, &[&p], "hi"),
+        // parents
+        text(&me, Some(&n), &[&q, &p], "hi"),
+        text(&me, Some(&n), &[&p, &p], "hi"),
+        // names
+        text(&bare, Some(&n), &[&p], "hi"),
+        text(&me, Some(&"aa".repeat(32)), &[&p], "hi"),
+        text(&me, Some(&n), &[&"bb".repeat(32)], "hi"),
+        text(&me, Some(&n), &[&p.to_uppercase()], "hi"),
+        // the lines, and the length
+        ok.replace("author", "kind chat\nauthor"),
+        ok.replace("body 2", "body 02"),
+        ok.replace("body 2", "body +2"),
+        ok.replace("body 2", "body 3"),
+        ok.replace("body 2", "body 1"),
+        ok.replace('\n', "\r\n"),
+        ok.replace("evt 1", "evt 01"),
+        // the event before this one
+        format!("ntwk 1\nauthor {bare}\nbody 2\nhi"),
+        String::new(),
+    ] {
+        assert_eq!(refused(&sign(&colin, bad.clone().into_bytes())).await, "malformed", "{bad:?}");
+    }
+
+    // unknown, which isn't malformed
+    for new in [
+        ok.replace("evt 1", "evt 2"),
+        text("ml-dsa-65:00", Some(&n), &[&p], "hi"),
+        text(&me, Some("blake3:00"), &[&p], "hi"),
+        text(&me, Some(&n), &["blake3:00"], "hi"),
+    ] {
+        assert_eq!(refused(&sign(&colin, new.clone().into_bytes())).await, "unknown", "{new:?}");
+    }
+
+    let big = event(&colin, None, &[], &"x".repeat(1 << 20));
+    assert_eq!(refused(&big).await, "too-large");
+
+    assert_eq!(node.head().await, 0, "nothing refused was stored");
+    assert_eq!(std::fs::read_dir(dir.path().join("events")).unwrap().count(), 0);
+    // and the text they were made from is fine
+    node.admit(&sign(&colin, ok.into_bytes())).await.unwrap();
+}
+
+/// A store an older node wrote holds events this one would refuse: it says so, and doesn't start
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_nodes_store_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let line = format!("{} - {} -\n", "ab".repeat(32), "cd".repeat(32));
+    std::fs::write(dir.path().join("log"), &line).unwrap();
+    let started = tokio::spawn({
+        let root = dir.path().to_path_buf();
+        async move { start(&root, MessageRouter::new()).await }
+    });
+    let why = started.await.err().expect("the node must not start").into_panic();
+    let why = why.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(why.contains("older node"), "{why}");
+    assert_eq!(std::fs::read_to_string(dir.path().join("log")).unwrap(), line, "left as it was");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -330,7 +464,7 @@ async fn lists_page_and_a_restart_keeps_everything() {
             let k = if i % 2 == 0 { &colin } else { &tova };
             let ev = event(k, Some(&lobby.id), &[&prev], &format!("message {i}"));
             node.admit(&ev).await.unwrap();
-            node.admit(&event(&tova, Some(&other.id), &[], &format!("elsewhere {i}"))).await.unwrap();
+            node.admit(&event(&tova, Some(&other.id), &[&other.id], &format!("elsewhere {i}"))).await.unwrap();
             prev = ev.id.clone();
             ids.push(ev.id);
         }
@@ -341,7 +475,7 @@ async fn lists_page_and_a_restart_keeps_everything() {
         let (pos, page, more) = node.list(&lobby.id, Some(7), 4).await;
         assert_eq!((pos, more), (vec![9, 11], false));
         assert_eq!(page, ids[4..]);
-        assert_eq!(node.list(&"ef".repeat(32), None, 10).await, (vec![], vec![], false));
+        assert_eq!(node.list(&stranger("ef"), None, 10).await, (vec![], vec![], false));
         assert_eq!(node.head().await, 12);
     }
     // a new node on the same directory reads its log back
@@ -367,7 +501,7 @@ async fn watch_resumes_then_follows() {
     node.admit(&first).await.unwrap();
     node.admit(&other).await.unwrap();
 
-    // watch the lobby since position 1: the backlog is the post at 2, not the other machine's 3
+    // watch the lobby since position 1: the backlog is the post at 2, not the other ntwk's 3
     let (me, mut rx) = watcher(&router).await;
     let w = result(
         node.call(
@@ -386,7 +520,7 @@ async fn watch_resumes_then_follows() {
     quiet(&mut rx).await;
 
     // then each new event in the lobby, and nothing from elsewhere
-    node.admit(&event(&colin, Some(&other.id), &[], "elsewhere")).await.unwrap();
+    node.admit(&event(&colin, Some(&other.id), &[&other.id], "elsewhere")).await.unwrap();
     let second = event(&colin, Some(&lobby.id), &[&first.id], "two");
     node.admit(&second).await.unwrap();
     assert_eq!(next_note(&mut rx).await, (w.clone(), vec![(5, second.id.clone())]));

@@ -39,15 +39,12 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// (id, sig, text)
-fn event(k: &SigningKey, sm: Option<&str>, body: &str) -> (String, Vec<u8>, Vec<u8>) {
-    let mut t = format!("ntwk 1\nauthor {}\n", hex(k.verifying_key().as_bytes()));
-    if let Some(sm) = sm {
-        t.push_str(&format!("sm {sm}\n"));
-    }
-    t.push_str(&format!("body {}\n{body}", body.len()));
-    let id = hex(&Sha256::digest(t.as_bytes()));
-    let sig = k.sign(id.as_bytes()).to_bytes().to_vec();
+/// (id, sig, text): a genesis, or an event in a ntwk with the ntwk's genesis for its parent
+fn event(k: &SigningKey, ntwk: Option<&str>, body: &str) -> (String, Vec<u8>, Vec<u8>) {
+    let (n, p) = ntwk.map(|n| (format!("ntwk {n}\n"), format!("parent {n}\n"))).unwrap_or_default();
+    let t = format!("evt 1\n{n}author ed25519:{}\n{p}body {}\n{body}", hex(k.verifying_key().as_bytes()), body.len());
+    let id = format!("sha256:{}", hex(&Sha256::digest(t.as_bytes())));
+    let sig = k.sign(format!("evt-sig {id}").as_bytes()).to_bytes().to_vec();
     (id, sig, t.into_bytes())
 }
 

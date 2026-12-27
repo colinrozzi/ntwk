@@ -1,11 +1,12 @@
 // ntwk-client: what every app does with its node, as a package to link into an actor. It talks to
 // the node over rpc and signs with the actor's keys, so the actor needs the rpc and keys handlers.
 
-// an event as an app reads it: the core lines, and the body
+// an event (../docs/proposals/NTWKS.md) as an app reads it: the core lines, and the body. An id is
+// `sha256:` and 64 hex, an author `ed25519:` and 64 hex
 record event {
     id: string,
     author: string,
-    // its state machine: its sm line, or its own id if it's a genesis
+    // its ntwk: its ntwk line, or its own id if it's a genesis
     sm: string,
     genesis: bool,
     parents: list<string>,
@@ -46,9 +47,10 @@ imports {
 exports {
     // the node to talk to: once, before the rest
     ntwk:client/node.use: func(node: string) -> result<_, string>,
-    // a key's public half (64 hex), made if it isn't yet
+    // a key's public half as events name it (`ed25519:` and 64 hex), made if it isn't yet
     ntwk:client/node.key: func(name: string) -> result<string, string>,
-    // write an event, sign it with that key, admit it: answers its id
+    // write an event, sign it with that key, admit it: answers its id. In a ntwk (sm), with at least
+    // one parent; or a genesis, with neither. Parents may be in any order
     ntwk:client/node.publish: func(key: string, sm: option<string>, parents: list<string>, body: list<u8>) -> result<string, string>,
     // admit an event file from elsewhere: answers its id
     ntwk:client/node.admit: func(file: list<u8>) -> result<string, string>,
@@ -56,7 +58,7 @@ exports {
     ntwk:client/node.files: func(ids: list<string>) -> result<list<event-file>, string>,
     // the events the node holds, of these ids, read
     ntwk:client/node.events: func(ids: list<string>) -> result<list<event>, string>,
-    // tell this actor (by message) of each event stored in these machines (none: all) from this
+    // tell this actor (by message) of each event stored in these ntwks (none: all) from this
     // position (none: from now). Answers the watch
     ntwk:client/node.watch: func(watcher: string, sms: option<list<string>>, since: option<u64>) -> result<string, string>,
     ntwk:client/node.unwatch: func(watch: string) -> result<_, string>,

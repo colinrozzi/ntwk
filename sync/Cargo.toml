@@ -10,5 +10,5 @@ description = "ntwk's sync protocol, as a library an app drives: no I/O, bytes i
 ed25519-dalek = { version = "2", default-features = false }
 
 [dev-dependencies]
+ntwk-event = { path = "../event" }
 ed25519-dalek = "2"
-sha2 = "0.10"

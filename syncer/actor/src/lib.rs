@@ -9,6 +9,10 @@
 //!   ones holding this syncer's key: every node of mine shares a key folder).
 //! - `everything(true)`: sync every machine with my own nodes, and take up any machine they have.
 //!
+//! The protocol works on hex: it splits ids by prefix and sums them. So events' ids lose their
+//! `sha256:` on the way in to it, and get it back on the way out to the node. A scope's name is its
+//! ntwk's id, whole.
+//!
 //! The protocol calls back into this entry while it runs (for ids, events, the policy), so nothing
 //! here holds the state while it calls the protocol.
 
@@ -22,6 +26,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use ntwk_event::{hex_of_id, hex_of_key, id_from_hex, is_id};
 use packr_guest::{export, import, pack_types, Value, ValueType};
 use theater_guest::StateCell;
 
@@ -90,7 +95,7 @@ struct Peer {
 
 struct State {
     key: String,
-    /// every machine's ids
+    /// every machine's ids, as the protocol has them: bare hex
     index: BTreeMap<String, BTreeSet<String>>,
     /// who each named machine syncs with, besides my own nodes
     rules: BTreeMap<String, BTreeSet<String>>,
@@ -157,16 +162,6 @@ fn unit_ok() -> Value {
     unit_answer(Ok(()))
 }
 
-fn hex(b: &[u8]) -> String {
-    const D: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(b.len() * 2);
-    for x in b {
-        out.push(D[(x >> 4) as usize] as char);
-        out.push(D[(x & 15) as usize] as char);
-    }
-    out
-}
-
 fn unhex(h: &str) -> Option<Vec<u8>> {
     if h.len() % 2 != 0 {
         return None;
@@ -179,7 +174,8 @@ fn unhex(h: &str) -> Option<Vec<u8>> {
     h.as_bytes().chunks(2).map(|p| Some(n(p[0])? << 4 | n(p[1])?)).collect()
 }
 
-fn is_id(x: &str) -> bool {
+/// A syncer's key, as the protocol has it: bare hex
+fn is_key(x: &str) -> bool {
     x.len() == 64 && x.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
@@ -196,28 +192,6 @@ fn sum(ids: &[&String]) -> String {
         }
     }
     acc.iter().map(|l| format!("{:016x}", l)).collect()
-}
-
-/// An event text's state machine: its `sm` line, or, for a genesis, its own id. Only the core
-/// lines are read
-fn machine_of_text(t: &[u8]) -> Option<String> {
-    let mut rest = t;
-    loop {
-        let end = rest.iter().position(|&b| b == b'\n')?;
-        let line = core::str::from_utf8(&rest[..end]).ok()?;
-        rest = &rest[end + 1..];
-        if let Some(sm) = line.strip_prefix("sm ") {
-            return is_id(sm).then(|| sm.to_string());
-        }
-        if line.starts_with("body ") {
-            return Some(sha256_hex(t));
-        }
-    }
-}
-
-fn sha256_hex(t: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    hex(&Sha256::digest(t))
 }
 
 // ── the protocol's answers, on TCP ──────────────────────────────────────────
@@ -348,13 +322,27 @@ fn app_in_scopes(scopes: Vec<String>, ids: Vec<String>) -> Vec<String> {
 
 #[export(name = "ntwk:sync/app.scopes-of")]
 fn app_scopes_of(text: Vec<u8>) -> Vec<String> {
-    machine_of_text(&text).into_iter().collect()
+    // none for a text the node would refuse
+    ntwk_event::parse(&text).map(|e| e.network().to_string()).into_iter().collect()
 }
 
 #[export(name = "ntwk:sync/app.get")]
 fn app_get(ids: Vec<String>) -> Value {
-    match node_files(ids) {
-        Value::Result { value: Ok(v), .. } => *v,
+    match node_files(ids.iter().map(|h| id_from_hex(h)).collect()) {
+        Value::Result { value: Ok(mut v), .. } => {
+            // in place: the files are too big to copy for this
+            if let Value::List { items, .. } = &mut *v {
+                for f in items {
+                    let Value::Record { fields, .. } = f else { continue };
+                    for (name, v) in fields {
+                        if let (true, Value::String(id)) = (name == "id", v) {
+                            *id = hex_of_id(id).unwrap_or_default().to_string();
+                        }
+                    }
+                }
+            }
+            *v
+        }
         other => {
             log(format!("ntwk-syncer: get: {:?}", other));
             Value::List { elem_type: ValueType::Record("event-file".to_string()), items: Vec::new() }
@@ -364,7 +352,8 @@ fn app_get(ids: Vec<String>) -> Value {
 
 #[export(name = "ntwk:sync/app.admit")]
 fn app_admit(file: Vec<u8>) -> Result<String, String> {
-    node_admit(file)
+    let id = node_admit(file)?;
+    hex_of_id(&id).map(|h| h.to_string()).ok_or_else(|| format!("admit: {} isn't an id", id))
 }
 
 // ── the host's interface ────────────────────────────────────────────────────
@@ -379,6 +368,7 @@ fn setup(node: String, listen: String) -> Value {
     let r = (|| {
         node_use(node)?;
         let key = node_key(KEY.to_string())?;
+        let key = hex_of_key(&key).ok_or("the node key isn't an ed25519 key")?.to_string();
         STATE.set(State { key: key.clone(), index: BTreeMap::new(), rules: BTreeMap::new(), everything: false, peers: Vec::new() });
         register()?;
         // every event, from the first: the index
@@ -394,8 +384,8 @@ fn setup(node: String, listen: String) -> Value {
 
 #[export(name = "ntwk:sync/syncer.sync")]
 fn sync(sm: String, keys: Vec<String>) -> Value {
-    if !is_id(&sm) || !keys.iter().all(|k| is_id(k)) {
-        return unit_answer(Err("sync: wants a 64-hex machine and 64-hex keys".to_string()));
+    if !is_id(&sm) || !keys.iter().all(|k| is_key(k)) {
+        return unit_answer(Err("sync: wants a machine (sha256:<64 hex>) and 64-hex keys".to_string()));
     }
     STATE.with_mut(|st| {
         st.rules.entry(sm.clone()).or_default().extend(keys);
@@ -454,7 +444,7 @@ fn status() -> Value {
                 Some(ks) if !ks.is_empty() => format!(", also with {}", ks.iter().map(|k| &k[..8]).collect::<Vec<_>>().join(" ")),
                 _ => String::new(),
             };
-            out.push_str(&format!("machine {} {} events{}\n", &sm[..16], ids.len(), with));
+            out.push_str(&format!("machine {} {} events{}\n", &hex_of_id(sm).unwrap_or(sm)[..16], ids.len(), with));
         }
         for p in &st.peers {
             out.push_str(&format!("peer {} {}\n", p.address, p.conn.as_deref().map(|c| describe(c)).unwrap_or_else(|| "not connected".to_string())));
@@ -505,6 +495,7 @@ fn handle_send(message: Vec<u8>) -> Value {
     STATE.with_mut(|st| {
         for e in items(field(&n, "stored").unwrap_or(&Value::Bool(false))) {
             let (id, sm) = (text(field(e, "id")), text(field(e, "sm")));
+            let Some(id) = hex_of_id(&id).map(|h| h.to_string()) else { continue };
             if st.index.entry(sm.clone()).or_default().insert(id.clone()) {
                 fresh.push(rec("stored-event", vec![("id", s(&id)), ("scopes", strings(&[sm]))]));
             }
