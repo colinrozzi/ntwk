@@ -210,6 +210,18 @@ prebuilt release binaries.
 
 *Decided 2026-12-24.*
 
+## Where it's going: packages are distributed as a ntwk
+
+A release of a package (a Wisp module, or an actor package with its manifest) is an event in a
+ntwk, signed by its author, naming the package by its content hash. The bytes travel by hash, from
+whoever has them, and the hash proves they're the right ones. Loading resolves a name to a hash,
+fetches, checks and keeps it.
+
+**So:** getting software is syncing a ntwk, as getting a message is. Which releases count is that
+ntwk's state machine's to decide. Native programs (theater-repl, `ntwk`) aren't covered yet.
+
+*Decided 2026-12-27.*
+
 ## Where it's going: front ends are actors
 
 Front ends start as pages served by actors. The long-term goal is a whole Theater node in
