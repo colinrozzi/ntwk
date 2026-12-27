@@ -3,28 +3,29 @@
 //
 //   ntwk-node      what the node exports: every app, and every app that syncs, calls these
 //
-// The node reads only an event's core (author, sm, parents) and checks its signature and id. It
-// never reads a body. Who may touch which state machine is the node's grants, per calling actor
+// The node reads only an event's core (ntwk, author, parents) and checks its encoding, id and
+// signature, from the event alone (docs/proposals/NTWKS.md). It never reads a body, or asks for an
+// event's parents. Who may touch which ntwk is the node's grants, per calling actor
 // (docs/CORE.md 7, question 6); a call outside them answers not-granted.
 
 interface ntwk-types {
     @package: string = "ntwk:core"
 
-    // sha256 of an event's text, 64 lowercase hex
+    // the hash of an event's text: `sha256:` and 64 lowercase hex
     type event-id = string
 
-    // a state machine is named by its genesis's id
-    type sm-id = event-id
+    // a ntwk is named by its genesis's id
+    type ntwk-id = event-id
 
-    // an ed25519 public key, 64 lowercase hex
+    // a public key: `ed25519:` and 64 lowercase hex
     type key = string
 
     // the node's local log position: every stored event gets the next one. It orders nothing in any
-    // state machine and means nothing on another machine; it only lets a client resume (list, watch)
+    // ntwk and means nothing on another machine; it only lets a client resume (list, watch)
     type pos = u64
 
-    // a signed event as it travels: the signature over its id, and its text
-    // (ntwk 1 / author / sm / parent... / body <len> / ...). Bytes, not a string: the id is the
+    // a signed event as it travels: the signature over `evt-sig <id>`, and its
+    // text (evt 1 / ntwk / author / parent... / body <len> / ...). Bytes, not a string: the id is the
     // sha256 of these exact bytes, and a body need not be UTF-8
     record signed-event {
         sig: list<u8>,
@@ -34,9 +35,9 @@ interface ntwk-types {
     // the core the node read from an event's text, so a client needn't parse it to route it
     record event-core {
         id: event-id,
+        // none on a genesis: its own id names the ntwk
+        ntwk: option<ntwk-id>,
         author: key,
-        // none on a genesis: its own id names the state machine
-        sm: option<sm-id>,
         parents: list<event-id>,
     }
 
@@ -56,16 +57,19 @@ interface ntwk-types {
     variant admit-error {
         // the text isn't an event: which line, and why
         malformed(string),
-        // the signature isn't the author's over the id
+        // the signature isn't the author's over `evt-sig <id>`
         bad-signature,
-        // the caller may not admit to this state machine
-        not-granted(sm-id),
+        // the caller may not admit to this ntwk
+        not-granted(ntwk-id),
         // over the node's size limit for one event, in bytes
         too-large(u64),
+        // a version or an algorithm this node doesn't know: which. Not malformed: a newer node may
+        // take it
+        unknown(string),
     }
 
     variant node-error {
-        not-granted(sm-id),
+        not-granted(ntwk-id),
         // a watch id the node doesn't have (never made, or ended)
         no-such-watch(string),
         // anything else, said in words

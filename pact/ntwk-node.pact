@@ -3,12 +3,13 @@
 interface ntwk-node {
     @package: string = "ntwk:core"
 
-    use ntwk-types.{event-id, sm-id, pos, signed-event, event-core, page, admit-error, node-error, admitted}
+    use ntwk-types.{event-id, ntwk-id, pos, signed-event, event-core, page, admit-error, node-error, admitted}
 
     exports {
-        // Check an event (its text parses, its signature is its author's over its id) and store
-        // it. Nothing else: its parents needn't be held, and who may write is the readers' to
-        // judge. A genesis (no sm) makes a new state machine; the caller is granted it.
+        // Check what an event alone shows (its text is an event's one encoding, its signature is
+        // its author's over `evt-sig <id>`) and store it. Nothing else: its parents and its genesis
+        // needn't be held, the ntwk it names isn't checked to be true, and who may write is the
+        // readers' to judge. A genesis (no ntwk line) makes a new ntwk; the caller is granted it.
         admit: func(event: signed-event) -> result<admitted, admit-error>
 
         // The events, by id, in the order asked; none for one the node doesn't hold (or the caller
@@ -18,22 +19,22 @@ interface ntwk-node {
         // Which of these the node holds, in the order asked
         has: func(ids: list<event-id>) -> result<list<bool>, node-error>
 
-        // The events the node holds in a state machine, in the order it stored them, after a
+        // The events the node holds in a ntwk, in the order it stored them, after a
         // position (none: from the start), at most limit (the node may give fewer)
-        list: func(sm: sm-id, after: option<pos>, limit: u32) -> result<page, node-error>
+        list: func(ntwk: ntwk-id, after: option<pos>, limit: u32) -> result<page, node-error>
 
         // From now on, send the watcher (an actor id) a message for each event stored in these
-        // state machines (none: every one the caller may read). With since, first every one stored
+        // ntwks (none: every one the caller may read). With since, first every one stored
         // after that position, so a client that restarts misses nothing. Answers the watch's id.
         //
         // A message, not a call back: a watcher that admits while the node calls it would wait on
         // the node as the node waits on it. The message is text, a header line, then a line per
         // event, oldest first, at most 64 to a message:
         //   ntwk-stored <watch-id>
-        //   <pos> <id> <sm|-> <author> <parent,...|->
+        //   <pos> <id> <ntwk|-> <author> <parent,...|->
         // A notification is a hint: the watcher keeps the last pos it handled, and after a
         // restart watches since it
-        watch: func(watcher: string, sms: option<list<sm-id>>, since: option<pos>) -> result<string, node-error>
+        watch: func(watcher: string, ntwks: option<list<ntwk-id>>, since: option<pos>) -> result<string, node-error>
 
         // Stop a watch
         unwatch: func(watch-id: string) -> result<_, node-error>

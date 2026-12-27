@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 use ntwk_sync::{App, Out, Sync};
-use sha2::{Digest, Sha256};
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -14,31 +13,21 @@ fn hex(b: &[u8]) -> String {
 
 // ── events ──────────────────────────────────────────────────────────────────
 
-/// An event file (signature, then text), and its id
-fn event(k: &SigningKey, sm: Option<&str>, body: &str) -> (String, Vec<u8>) {
-    let mut t = format!("ntwk 1\nauthor {}\n", hex(k.verifying_key().as_bytes()));
-    if let Some(sm) = sm {
-        t.push_str(&format!("sm {sm}\n"));
-    }
-    t.push_str(&format!("body {}\n{body}", body.len()));
-    let id = hex(&Sha256::digest(t.as_bytes()));
-    let mut file = k.sign(id.as_bytes()).to_bytes().to_vec();
-    file.extend_from_slice(t.as_bytes());
-    (id, file)
+/// An event file (signature, then text), and its id's hex: a genesis, or an event in a ntwk (by
+/// its genesis's hex) with the genesis for its parent
+fn event(k: &SigningKey, ntwk: Option<&str>, body: &str) -> (String, Vec<u8>) {
+    let ntwk = ntwk.map(ntwk_event::id_from_hex);
+    let author = ntwk_event::key_from_hex(&hex(k.verifying_key().as_bytes()));
+    let text = ntwk_event::encode(ntwk.as_deref(), &author, ntwk.as_slice(), body.as_bytes()).unwrap();
+    let id = ntwk_event::id_of(&text);
+    let mut file = k.sign(ntwk_event::to_sign(&id).as_bytes()).to_bytes().to_vec();
+    file.extend_from_slice(&text);
+    (ntwk_event::hex_of_id(&id).unwrap().to_string(), file)
 }
 
-/// An event's machine: its sm line, or its own id
+/// An event's machine: the ntwk it's in, by its hex
 fn machine(text: &[u8]) -> Option<String> {
-    let t = std::str::from_utf8(text).ok()?;
-    for line in t.lines() {
-        if let Some(sm) = line.strip_prefix("sm ") {
-            return Some(sm.to_string());
-        }
-        if line.starts_with("body ") {
-            break;
-        }
-    }
-    Some(hex(&Sha256::digest(text)))
+    Some(ntwk_event::hex_of_id(ntwk_event::parse(text).ok()?.network())?.to_string())
 }
 
 /// A chat with n posts: its genesis first
@@ -84,13 +73,13 @@ impl Mem {
         hex(self.key.verifying_key().as_bytes())
     }
 
-    /// Store as a node does: the id is the text's sha256, signed by its author
+    /// Store as a node does: an event, signed by its author
     fn store(&mut self, file: &[u8]) -> Result<String, String> {
         let (sig, text) = file.split_at(64);
-        let id = hex(&Sha256::digest(text));
-        let author = std::str::from_utf8(text).ok().and_then(|t| t.lines().nth(1)?.strip_prefix("author ").map(str::to_string)).ok_or("no author")?;
-        let k = VerifyingKey::from_bytes(&<[u8; 32]>::try_from(hex_bytes(&author).as_slice()).map_err(|_| "bad key")?).map_err(|_| "bad key")?;
-        k.verify(id.as_bytes(), &ed25519_dalek::Signature::from_bytes(&<[u8; 64]>::try_from(sig).unwrap())).map_err(|_| "bad signature")?;
+        let ev = ntwk_event::parse(text).map_err(|e| format!("{e:?}"))?;
+        let k = VerifyingKey::from_bytes(&ntwk_event::key_bytes(&ev.author).unwrap()).map_err(|_| "bad key")?;
+        k.verify(ntwk_event::to_sign(&ev.id).as_bytes(), &ed25519_dalek::Signature::from_bytes(&<[u8; 64]>::try_from(sig).unwrap())).map_err(|_| "bad signature")?;
+        let id = ntwk_event::hex_of_id(&ev.id).unwrap().to_string();
         if self.events.insert(id.clone(), file.to_vec()).is_none() {
             self.machine_of.insert(id.clone(), machine(text).ok_or("no machine")?);
             self.fresh.push(id.clone());
@@ -105,10 +94,6 @@ impl Mem {
     fn machines(&self) -> BTreeSet<String> {
         self.machine_of.values().cloned().collect()
     }
-}
-
-fn hex_bytes(s: &str) -> Vec<u8> {
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
 }
 
 impl App for Mem {

@@ -4,7 +4,7 @@
 //! node only through the node's exports (rpc), and signs with a key the keys handler holds, so it
 //! never sees a private key.
 //!
-//! What it keeps, under its filesystem root: `names`, a line per chat, `<name> <sm id>`.
+//! What it keeps, under its filesystem root: `names`, a line per chat, `<name> <genesis id>`.
 //!
 //! The event bodies it writes (conventions, not the core: docs/CORE.md 3.1):
 //!
@@ -27,8 +27,8 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use ntwk_event::{encode, id_of, is_id, key_from_hex, to_sign};
 use packr_guest::{export, import, pack_types, Value, ValueType};
-use sha2::{Digest, Sha256};
 use theater_guest::StateCell;
 
 packr_guest::setup_guest!();
@@ -80,16 +80,6 @@ static NODE: StateCell<String> = StateCell::new();
 
 // ── small things ────────────────────────────────────────────────────────────
 
-fn hex(b: &[u8]) -> String {
-    const D: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(b.len() * 2);
-    for x in b {
-        s.push(D[(x >> 4) as usize] as char);
-        s.push(D[(x & 15) as usize] as char);
-    }
-    s
-}
-
 fn unhex(s: &str) -> Option<Vec<u8>> {
     if s.len() % 2 != 0 {
         return None;
@@ -102,12 +92,10 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
     s.as_bytes().chunks(2).map(|p| Some(n(p[0])? << 4 | n(p[1])?)).collect()
 }
 
-fn is_id(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
+/// The start of an id's or a key's hex, to show a person
 fn short(id: &str) -> &str {
-    &id[..8.min(id.len())]
+    let hex = id.split_once(':').map_or(id, |(_, h)| h);
+    &hex[..8.min(hex.len())]
 }
 
 fn unit() -> Value {
@@ -181,10 +169,11 @@ fn readable(m: &str) -> String {
     }
 }
 
-/// Sign and admit a text; answers its id
-fn admit(text: Vec<u8>) -> Result<String, String> {
-    let id = hex(&Sha256::digest(&text));
-    let sig = key_sign(KEY.to_string(), id.as_bytes().to_vec()).map_err(|e| format!("signing: {}", e))?;
+/// Write an event, sign it and admit it; answers its id
+fn publish(ntwk: Option<&str>, parents: &[String], body: &str) -> Result<String, String> {
+    let text = encode(ntwk, &me()?, parents, body.as_bytes()).map_err(|e| e.to_string())?;
+    let id = id_of(&text);
+    let sig = key_sign(KEY.to_string(), to_sign(&id).into_bytes()).map_err(|e| format!("signing: {}", e))?;
     let sig = unhex(&sig).filter(|b| b.len() == 64).ok_or("signing: not a 64-byte signature")?;
     let event = Value::Record {
         type_name: "signed-event".to_string(),
@@ -218,12 +207,14 @@ fn all_ids(sm: &str) -> Result<Vec<String>, String> {
 
 // ── keys and names ──────────────────────────────────────────────────────────
 
+/// My key, as events name it
 fn me() -> Result<String, String> {
-    match key_public(KEY.to_string()) {
+    let hex = match key_public(KEY.to_string()) {
         Ok(k) => Ok(k),
         // another app sharing the key folder may make it first
         Err(_) => key_new(KEY.to_string()).or_else(|_| key_public(KEY.to_string())).map_err(|e| format!("making your key: {}", e)),
-    }
+    };
+    hex.map(|h| key_from_hex(&h))
 }
 
 fn names() -> Vec<(String, String)> {
@@ -263,7 +254,7 @@ fn good_name(name: &str) -> bool {
 
 // ── events, as text ─────────────────────────────────────────────────────────
 
-/// author, sm, header lines and text of an event's text
+/// author, header lines and text of an event's text
 struct Shown {
     author: String,
     kind: String,
@@ -333,26 +324,20 @@ fn command(args: &[String]) -> Result<String, String> {
             if names().iter().any(|(n, _)| n == name) {
                 return Err(format!("you already have a chat named {}", name));
             }
-            let author = me()?;
-            let body = format!("kind chat\nname {}\nnonce {}\n", name, random_u64());
-            let text = format!("ntwk 1\nauthor {}\nbody {}\n{}", author, body.len(), body);
-            let id = admit(text.into_bytes())?;
+            let id = publish(None, &[], &format!("kind chat\nname {}\nnonce {}\n", name, random_u64()))?;
             add_name(name, &id)?;
             Ok(format!("{}  {}\n", name, id))
         }
         ["post", name, text @ ..] if !text.is_empty() => {
             let sm = chat(name)?;
-            let author = me()?;
             let parent = all_ids(&sm)?.pop().unwrap_or_else(|| sm.clone());
-            let body = format!("kind post\n\n{}", text.join(" "));
-            let t = format!("ntwk 1\nauthor {}\nsm {}\nparent {}\nbody {}\n{}", author, sm, parent, body.len(), body);
-            let id = admit(t.into_bytes())?;
+            let id = publish(Some(&sm), &[parent], &format!("kind post\n\n{}", text.join(" ")))?;
             Ok(format!("posted {}\n", short(&id)))
         }
         ["read", name] => render_ids(&all_ids(&chat(name)?)?),
         ["join", name, id] => {
             if !good_name(name) || !is_id(id) {
-                return Err("ntwk join <name> <64-hex chat id>".to_string());
+                return Err("ntwk join <name> <chat id: sha256:<64 hex>>".to_string());
             }
             add_name(name, id)?;
             Ok(format!("{}  {}\n", name, id))

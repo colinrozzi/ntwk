@@ -1,18 +1,24 @@
 # node
 
-ntwk's node (docs/CORE.md 3.8), a Theater actor in Rust. It checks an event (it parses as
-`ntwk 1`, its id is the sha256 of its text, its author signed that id) and stores it, and tells its
-watchers. It reads an event's core, never its body.
+ntwk's node (docs/CORE.md 3.8), a Theater actor in Rust. It checks what an event alone
+shows ([docs/proposals/NTWKS.md](../docs/proposals/NTWKS.md): its text is an event's one encoding,
+and its author signed `evt-sig <id>`, the id being the hash of the text) and stores it, and tells its
+watchers. It reads an event's core, never its body, and doesn't ask for its parents or its genesis.
+
+It refuses an event as `malformed` (not an event in any version), `unknown` (a version or an
+algorithm it doesn't know: a newer node may take it), `bad-signature` or `too-large` (over 1 MiB).
 
 ```
 src/lib.rs     the actor: admit, get, has, list, watch, unwatch, head
 node.pact      its types and exports, and the host interfaces it imports
 host/          tests that run it on a real Theater runtime
+../event/      the event: its encoding and every check on it, with their tests
 ```
 
 It needs the `self`, `filesystem` (read and write) and `message-server` handlers. Under its
 filesystem root it keeps `events/<id>` (the 64-byte signature, then the text) and `log` (a line per
-stored event, in order), and reads the log back when it starts.
+stored event, in order), and reads the log back when it starts. It won't start on a store from before
+`evt 1`: those events can't be carried over, as their authors signed the old ones.
 
 ## Build and test
 

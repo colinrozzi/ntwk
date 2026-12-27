@@ -9,8 +9,8 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use ntwk_event::{encode, id_of, key_from_hex, parse, to_sign, Event};
 use packr_guest::{export, import, pack_types, Value, ValueType};
-use sha2::{Digest, Sha256};
 use theater_guest::StateCell;
 
 packr_guest::setup_guest!();
@@ -75,16 +75,6 @@ fn string(r: Result<String, String>) -> Value {
     answer(r.map(Value::String), ValueType::String)
 }
 
-fn hex(b: &[u8]) -> String {
-    const D: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(b.len() * 2);
-    for x in b {
-        out.push(D[(x >> 4) as usize] as char);
-        out.push(D[(x & 15) as usize] as char);
-    }
-    out
-}
-
 fn unhex(h: &str) -> Option<Vec<u8>> {
     if h.len() % 2 != 0 {
         return None;
@@ -95,10 +85,6 @@ fn unhex(h: &str) -> Option<Vec<u8>> {
         _ => None,
     };
     h.as_bytes().chunks(2).map(|p| Some(n(p[0])? << 4 | n(p[1])?)).collect()
-}
-
-fn is_id(x: &str) -> bool {
-    x.len() == 64 && x.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 // ── the node ────────────────────────────────────────────────────────────────
@@ -169,46 +155,8 @@ fn files(ids: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
 
 // ── events ──────────────────────────────────────────────────────────────────
 
-struct Event {
-    id: String,
-    author: String,
-    sm: String,
-    genesis: bool,
-    parents: Vec<String>,
-    body: Vec<u8>,
-}
-
-fn read(text: &[u8]) -> Result<Event, String> {
-    let id = hex(&Sha256::digest(text));
-    let (mut author, mut sm, mut parents) = (None, None, Vec::new());
-    let mut rest = text;
-    let mut first = true;
-    loop {
-        let end = rest.iter().position(|&b| b == b'\n').ok_or("an event without a body")?;
-        let line = core::str::from_utf8(&rest[..end]).map_err(|_| "a core line that isn't text")?;
-        rest = &rest[end + 1..];
-        if first {
-            if line != "ntwk 1" {
-                return Err("not an ntwk 1 event".to_string());
-            }
-            first = false;
-        } else if let Some(a) = line.strip_prefix("author ") {
-            author = Some(a.to_string());
-        } else if let Some(m) = line.strip_prefix("sm ") {
-            sm = Some(m.to_string());
-        } else if let Some(p) = line.strip_prefix("parent ") {
-            parents.push(p.to_string());
-        } else if let Some(n) = line.strip_prefix("body ") {
-            let n: usize = n.parse().map_err(|_| "a bad body length")?;
-            if rest.len() != n {
-                return Err("a body of the wrong length".to_string());
-            }
-            let genesis = sm.is_none();
-            return Ok(Event { sm: sm.unwrap_or_else(|| id.clone()), id, author: author.ok_or("no author")?, genesis, parents, body: rest.to_vec() });
-        } else {
-            return Err(format!("an unknown core line: {}", line));
-        }
-    }
+fn read(text: &[u8]) -> Result<Event<'_>, String> {
+    parse(text).map_err(|e| e.to_string())
 }
 
 fn event_value(e: Event) -> Value {
@@ -217,10 +165,10 @@ fn event_value(e: Event) -> Value {
         vec![
             ("id", s(&e.id)),
             ("author", s(&e.author)),
-            ("sm", s(&e.sm)),
-            ("genesis", Value::Bool(e.genesis)),
+            ("sm", s(e.network())),
+            ("genesis", Value::Bool(e.ntwk.is_none())),
             ("parents", strings(&e.parents)),
-            ("body", bytes(&e.body)),
+            ("body", bytes(e.body)),
         ],
     )
 }
@@ -229,12 +177,14 @@ fn files_value(f: Vec<(String, Vec<u8>)>) -> Value {
     Value::List { elem_type: ValueType::Record("event-file".to_string()), items: f.into_iter().map(|(id, file)| rec("event-file", vec![("id", s(&id)), ("file", bytes(&file))])).collect() }
 }
 
+/// A key's public half, as an event names it: the keys handler gives its bare hex
 fn key_of(name: &str) -> Result<String, String> {
-    match key_public(name.to_string()) {
+    let hex = match key_public(name.to_string()) {
         Ok(k) => Ok(k),
         // another actor sharing the key folder may make it first
         Err(_) => key_new(name.to_string()).or_else(|_| key_public(name.to_string())).map_err(|e| format!("making key {}: {}", name, e)),
-    }
+    };
+    hex.map(|h| key_from_hex(&h))
 }
 
 // ── exports ─────────────────────────────────────────────────────────────────
@@ -260,23 +210,8 @@ fn publish(key: String, sm: Value, parents: Vec<String>, body: Vec<u8>) -> Value
         _ => None,
     };
     string((|| {
-        let mut text = format!("ntwk 1\nauthor {}\n", key_of(&key)?).into_bytes();
-        if let Some(sm) = &sm {
-            if !is_id(sm) {
-                return Err("publish: sm isn't an id".to_string());
-            }
-            text.extend_from_slice(format!("sm {}\n", sm).as_bytes());
-        }
-        for p in &parents {
-            if !is_id(p) {
-                return Err("publish: a parent isn't an id".to_string());
-            }
-            text.extend_from_slice(format!("parent {}\n", p).as_bytes());
-        }
-        text.extend_from_slice(format!("body {}\n", body.len()).as_bytes());
-        text.extend_from_slice(&body);
-        let id = hex(&Sha256::digest(&text));
-        let sig = key_sign(key.clone(), id.as_bytes().to_vec()).map_err(|e| format!("signing: {}", e))?;
+        let text = encode(sm.as_deref(), &key_of(&key)?, &parents, &body).map_err(|r| format!("publish: {}", r))?;
+        let sig = key_sign(key.clone(), to_sign(&id_of(&text)).into_bytes()).map_err(|e| format!("signing: {}", e))?;
         let mut file = unhex(&sig).filter(|b| b.len() == 64).ok_or("signing: not a 64-byte signature")?;
         file.extend_from_slice(&text);
         admit_file(&file)
@@ -296,7 +231,7 @@ fn files_export(ids: Vec<String>) -> Value {
 #[export(name = "ntwk:client/node.events")]
 fn events(ids: Vec<String>) -> Value {
     let r = files(&ids).map(|fs| {
-        let items = fs.into_iter().filter_map(|(_, f)| read(&f[64..]).ok()).map(event_value).collect();
+        let items = fs.into_iter().filter_map(|(_, f)| read(&f[64..]).ok().map(event_value)).collect();
         Value::List { elem_type: ValueType::Record("event".to_string()), items }
     });
     answer(r, ValueType::List(Box::new(ValueType::Record("event".to_string()))))
@@ -327,7 +262,7 @@ fn notification(message: Vec<u8>) -> Value {
     let Ok(text) = core::str::from_utf8(&message) else { return none };
     let mut lines = text.lines();
     let Some(watch) = lines.next().and_then(|l| l.strip_prefix("ntwk-stored ")) else { return none };
-    // `<pos> <id> <sm|-> <author> <parent,...|->`
+    // `<pos> <id> <ntwk|-> <author> <parent,...|->`
     let stored: Vec<Value> = lines
         .filter_map(|l| {
             let f: Vec<&str> = l.split(' ').collect();

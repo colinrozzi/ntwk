@@ -1,13 +1,15 @@
 //! ntwk's node (docs/CORE.md 3.8): a store of signed events that tells its clients when it grows.
 //!
-//! It checks what it is given (the text parses as an `ntwk 1` event, its id is the sha256 of the
-//! text, its signature is its author's over that id) and keeps it. It reads only an event's core
-//! (`author`, `sm`, `parent`s), never its body. Every stored event gets the next position in the
-//! node's local log; `list` and `watch` resume from a position.
+//! It checks what the event alone shows (docs/proposals/NTWKS.md) and keeps it: the text is an
+//! event's one encoding (event/), its id is the hash of the text, its signature is its author's over
+//! `evt-sig <id>`. It doesn't ask for the parents, or the genesis: whether they exist is the
+//! reader's to find out. It reads only an event's core (`ntwk`, `author`, `parent`s), never its
+//! body. Every stored event gets the next position in the node's local log; `list` and `watch`
+//! resume from a position.
 //!
 //! On disk, under the filesystem handler's root:
 //!   events/<id>   the signature (64 bytes), then the text
-//!   log           one line per stored event, in order: `<id> <sm|-> <author> <parent,...|->`
+//!   log           one line per stored event, in order: `<id> <ntwk|-> <author> <parent,...|->`
 //!
 //! The log is read back into memory at start. Grants (docs/CORE.md 7, question 6) aren't here yet:
 //! every caller may do everything.
@@ -23,8 +25,8 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use ed25519_dalek::{Signature, VerifyingKey};
+use ntwk_event::{hex_of_key, id_of, is_id, key_bytes, to_sign, Refused};
 use packr_guest::{export, import, pack_types, Value, ValueType};
-use sha2::{Digest, Sha256};
 use theater_guest::StateCell;
 
 packr_guest::setup_guest!();
@@ -65,28 +67,28 @@ const MAX_BATCH: usize = 64;
 #[derive(Clone)]
 struct Core {
     id: String,
+    ntwk: Option<String>,
     author: String,
-    sm: Option<String>,
     parents: Vec<String>,
 }
 
 impl Core {
-    /// The state machine it is listed and watched under: its `sm`, or, for a genesis, its own id
-    fn machine(&self) -> &str {
-        self.sm.as_deref().unwrap_or(&self.id)
+    /// The ntwk it is listed and watched under: the one it names, or, for a genesis, its own id
+    fn network(&self) -> &str {
+        self.ntwk.as_deref().unwrap_or(&self.id)
     }
 }
 
 struct Watch {
     watcher: String,
-    sms: Option<BTreeSet<String>>,
+    ntwks: Option<BTreeSet<String>>,
 }
 
 struct Node {
     /// the local log: entry i has position i + 1
     log: Vec<Core>,
     by_id: BTreeMap<String, u64>,
-    by_machine: BTreeMap<String, Vec<u64>>,
+    by_ntwk: BTreeMap<String, Vec<u64>>,
     watches: BTreeMap<String, Watch>,
     next_watch: u64,
 }
@@ -95,7 +97,7 @@ impl Node {
     fn record(&mut self, core: Core) -> u64 {
         let pos = self.log.len() as u64 + 1;
         self.by_id.insert(core.id.clone(), pos);
-        self.by_machine.entry(core.machine().to_string()).or_default().push(pos);
+        self.by_ntwk.entry(core.network().to_string()).or_default().push(pos);
         self.log.push(core);
         pos
     }
@@ -106,85 +108,6 @@ impl Node {
 }
 
 static NODE: StateCell<Node> = StateCell::new();
-
-// ── hex and the event's core ────────────────────────────────────────────────
-
-fn hex(bytes: &[u8]) -> String {
-    const D: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push(D[(b >> 4) as usize] as char);
-        s.push(D[(b & 15) as usize] as char);
-    }
-    s
-}
-
-fn is_id(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn unhex32(s: &str) -> Option<[u8; 32]> {
-    if !is_id(s) {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (i, chunk) in s.as_bytes().chunks(2).enumerate() {
-        let n = |c: u8| if c.is_ascii_digit() { c - b'0' } else { c - b'a' + 10 };
-        out[i] = n(chunk[0]) << 4 | n(chunk[1]);
-    }
-    Some(out)
-}
-
-/// Parse an event's core from its text:
-///
-/// ```text
-/// ntwk 1
-/// author <64 hex>
-/// sm <64 hex>          absent on a genesis
-/// parent <64 hex>      zero or more
-/// body <len>
-/// <len bytes>
-/// ```
-fn parse(text: &[u8], id: String) -> Result<Core, String> {
-    let mut rest = text;
-    let mut line_no = 0;
-    let mut next = |rest: &mut &[u8]| -> Result<String, String> {
-        line_no += 1;
-        let end = rest.iter().position(|&b| b == b'\n').ok_or(format!("line {}: no LF", line_no))?;
-        let line = core::str::from_utf8(&rest[..end]).map_err(|_| format!("line {}: not UTF-8", line_no))?;
-        *rest = &rest[end + 1..];
-        Ok(line.to_string())
-    };
-    if next(&mut rest)? != "ntwk 1" {
-        return Err("line 1: wants `ntwk 1`".to_string());
-    }
-    let author = next(&mut rest)?;
-    let author = author.strip_prefix("author ").filter(|a| is_id(a)).ok_or("line 2: wants `author <64 hex>`")?.to_string();
-    let mut sm = None;
-    let mut parents = Vec::new();
-    loop {
-        let line = next(&mut rest)?;
-        if let Some(v) = line.strip_prefix("sm ") {
-            if sm.is_some() || !parents.is_empty() || !is_id(v) {
-                return Err(format!("`{}`: one `sm <64 hex>`, before the parents", line));
-            }
-            sm = Some(v.to_string());
-        } else if let Some(v) = line.strip_prefix("parent ") {
-            if !is_id(v) {
-                return Err(format!("`{}`: wants `parent <64 hex>`", line));
-            }
-            parents.push(v.to_string());
-        } else if let Some(v) = line.strip_prefix("body ") {
-            let len: usize = v.parse().map_err(|_| format!("`{}`: wants `body <len>`", line))?;
-            if v.starts_with('0') && v != "0" || len != rest.len() {
-                return Err(format!("body says {} bytes, {} follow", v, rest.len()));
-            }
-            return Ok(Core { id, author, sm, parents });
-        } else {
-            return Err(format!("`{}`: wants sm, parent or body", line));
-        }
-    }
-}
 
 // ── values ──────────────────────────────────────────────────────────────────
 
@@ -205,8 +128,8 @@ fn core_value(c: &Core) -> Value {
         type_name: "event-core".to_string(),
         fields: vec![
             ("id".to_string(), s(&c.id)),
+            ("ntwk".to_string(), Value::Option { inner_type: ValueType::String, value: c.ntwk.as_deref().map(|x| Box::new(s(x))) }),
             ("author".to_string(), s(&c.author)),
-            ("sm".to_string(), Value::Option { inner_type: ValueType::String, value: c.sm.as_deref().map(|x| Box::new(s(x))) }),
             ("parents".to_string(), strings(&c.parents)),
         ],
     }
@@ -284,7 +207,7 @@ fn fs_ok(v: &Value) -> Result<Option<&Value>, String> {
 
 fn log_line(c: &Core) -> String {
     let parents = if c.parents.is_empty() { "-".to_string() } else { c.parents.join(",") };
-    format!("{} {} {} {}\n", c.id, c.sm.as_deref().unwrap_or("-"), c.author, parents)
+    format!("{} {} {} {}\n", c.id, c.ntwk.as_deref().unwrap_or("-"), c.author, parents)
 }
 
 fn read_log() -> Result<Vec<Core>, String> {
@@ -299,12 +222,17 @@ fn read_log() -> Result<Vec<Core>, String> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let f: Vec<&str> = line.split(' ').collect();
-        if f.len() != 4 || !is_id(f[0]) || !is_id(f[2]) {
+        // 64 hex and no algorithm: an id as it was before `evt 1`. Those events can't be moved to
+        // it: their authors signed the old ones
+        if f[0].len() == 64 && !f[0].contains(':') {
+            return Err(format!("log line {}: an older node wrote this store, and its events aren't `evt 1`: give this node a new folder", i + 1));
+        }
+        if f.len() != 4 || !is_id(f[0]) || hex_of_key(f[2]).is_none() {
             return Err(format!("log line {}: malformed", i + 1));
         }
         out.push(Core {
             id: f[0].to_string(),
-            sm: if f[1] == "-" { None } else { Some(f[1].to_string()) },
+            ntwk: if f[1] == "-" { None } else { Some(f[1].to_string()) },
             author: f[2].to_string(),
             parents: if f[3] == "-" { Vec::new() } else { f[3].split(',').map(|p| p.to_string()).collect() },
         });
@@ -315,7 +243,7 @@ fn read_log() -> Result<Vec<Core>, String> {
 // ── notifications ───────────────────────────────────────────────────────────
 
 /// One message to a watcher: `ntwk-stored <watch-id>`, then a line per event:
-/// `<pos> <id> <sm|-> <author> <parent,...|->`
+/// `<pos> <id> <ntwk|-> <author> <parent,...|->`
 fn notify(watch_id: &str, watcher: &str, entries: &[(u64, Core)]) {
     for batch in entries.chunks(MAX_BATCH) {
         let mut msg = format!("ntwk-stored {}\n", watch_id);
@@ -329,7 +257,7 @@ fn notify(watch_id: &str, watcher: &str, entries: &[(u64, Core)]) {
 }
 
 fn wants(w: &Watch, c: &Core) -> bool {
-    w.sms.as_ref().map_or(true, |sms| sms.contains(c.machine()))
+    w.ntwks.as_ref().map_or(true, |ntwks| ntwks.contains(c.network()))
 }
 
 // ── exports ─────────────────────────────────────────────────────────────────
@@ -348,7 +276,7 @@ fn init(_config: Value) -> Value {
         Ok(c) => c,
         Err(e) => return fail(format!("ntwk-node: {}", e)),
     };
-    let mut node = Node { log: Vec::new(), by_id: BTreeMap::new(), by_machine: BTreeMap::new(), watches: BTreeMap::new(), next_watch: 1 };
+    let mut node = Node { log: Vec::new(), by_id: BTreeMap::new(), by_ntwk: BTreeMap::new(), watches: BTreeMap::new(), next_watch: 1 };
     for c in cores {
         node.record(c);
     }
@@ -360,8 +288,9 @@ fn init(_config: Value) -> Value {
     Value::Result { ok_type: ValueType::Tuple(vec![]), err_type: ValueType::String, value: Ok(Box::new(unit())) }
 }
 
-/// Check an event and store it: its text parses, its id is the sha256 of the text, its signature
-/// is its author's over that id (64 ASCII hex bytes, strict). Its parents needn't be held.
+/// Check an event alone and store it: its text is an event's one encoding, and its signature is its
+/// author's over `evt-sig <id>` (strict), the id being the hash of the text. Its parents needn't be
+/// held, nor its genesis.
 #[export(name = "ntwk:core/ntwk-node.admit")]
 fn admit(event: Value) -> Value {
     let ok_t = ValueType::Record("admitted".to_string());
@@ -372,7 +301,7 @@ fn admit(event: Value) -> Value {
     if text.len() > MAX_TEXT {
         return err(ok_t, "admit-error", "too-large", 3, vec![Value::U64(MAX_TEXT as u64)]);
     }
-    let id = hex(&Sha256::digest(&text));
+    let id = id_of(&text);
 
     // a repeat is a no-op that succeeds
     if let Some(pos) = NODE.with(|n| n.by_id.get(&id).copied()) {
@@ -380,16 +309,17 @@ fn admit(event: Value) -> Value {
         return ok(ok_t, "admit-error", admitted(&core, false, pos));
     }
 
-    let core = match parse(&text, id.clone()) {
-        Ok(c) => c,
-        Err(e) => return bad(e),
+    let core = match ntwk_event::parse(&text) {
+        Ok(e) => Core { id: e.id, ntwk: e.ntwk, author: e.author, parents: e.parents },
+        Err(Refused::Malformed(why)) => return bad(why),
+        Err(Refused::Unknown(what)) => return err(ok_t, "admit-error", "unknown", 4, vec![Value::String(what)]),
     };
     let Ok(sig) = <[u8; 64]>::try_from(sig.as_slice()) else {
         return err(ok_t, "admit-error", "bad-signature", 1, vec![]);
     };
-    let verified = unhex32(&core.author)
+    let verified = key_bytes(&core.author)
         .and_then(|k| VerifyingKey::from_bytes(&k).ok())
-        .map_or(false, |k| k.verify_strict(id.as_bytes(), &Signature::from_bytes(&sig)).is_ok());
+        .map_or(false, |k| k.verify_strict(to_sign(&id).as_bytes(), &Signature::from_bytes(&sig)).is_ok());
     if !verified {
         return err(ok_t, "admit-error", "bad-signature", 1, vec![]);
     }
@@ -455,9 +385,9 @@ fn has(ids: Vec<String>) -> Value {
     ok(ValueType::List(Box::new(ValueType::Bool)), "node-error", Value::List { elem_type: ValueType::Bool, items })
 }
 
-/// The events held in a state machine, in the order stored, after a position, at most `limit`
+/// The events held in a ntwk, in the order stored, after a position, at most `limit`
 #[export(name = "ntwk:core/ntwk-node.list")]
-fn list(sm: String, after: Value, limit: u32) -> Value {
+fn list(ntwk: String, after: Value, limit: u32) -> Value {
     let ok_t = ValueType::Record("page".to_string());
     let after = match as_opt(&after) {
         Some(Some(Value::U64(p))) => *p,
@@ -466,7 +396,7 @@ fn list(sm: String, after: Value, limit: u32) -> Value {
     };
     let limit = (limit as usize).clamp(1, MAX_PAGE);
     let (entries, more) = NODE.with(|n| {
-        let positions = n.by_machine.get(&sm).map(|v| v.as_slice()).unwrap_or(&[]);
+        let positions = n.by_ntwk.get(&ntwk).map(|v| v.as_slice()).unwrap_or(&[]);
         let start = positions.partition_point(|&p| p <= after);
         let take = &positions[start..(start + limit).min(positions.len())];
         let entries: Vec<Value> = take.iter().map(|&p| stored_value(p, n.core_at(p))).collect();
@@ -485,25 +415,25 @@ fn list(sm: String, after: Value, limit: u32) -> Value {
     )
 }
 
-/// From now on, send `watcher` a message for each event stored in these state machines (none:
-/// every one); with `since`, first every one stored after that position. Answers the watch's id.
+/// From now on, send `watcher` a message for each event stored in these ntwks (none: every
+/// one); with `since`, first every one stored after that position. Answers the watch's id.
 #[export(name = "ntwk:core/ntwk-node.watch")]
-fn watch(watcher: String, sms: Value, since: Value) -> Value {
+fn watch(watcher: String, ntwks: Value, since: Value) -> Value {
     let ok_t = ValueType::String;
-    let sms = match as_opt(&sms) {
+    let ntwks = match as_opt(&ntwks) {
         Some(None) => None,
         Some(Some(v)) => match as_strings(v) {
             Some(list) => Some(list.into_iter().collect::<BTreeSet<String>>()),
-            None => return node_failed(ok_t, "sms: wants option<list<string>>".to_string()),
+            None => return node_failed(ok_t, "ntwks: wants option<list<string>>".to_string()),
         },
-        None => return node_failed(ok_t, "sms: wants option<list<string>>".to_string()),
+        None => return node_failed(ok_t, "ntwks: wants option<list<string>>".to_string()),
     };
     let since = match as_opt(&since) {
         Some(Some(Value::U64(p))) => Some(*p),
         Some(None) => None,
         _ => return node_failed(ok_t, "since: wants option<u64>".to_string()),
     };
-    let w = Watch { watcher: watcher.clone(), sms };
+    let w = Watch { watcher: watcher.clone(), ntwks };
     let (watch_id, backlog) = NODE.with_mut(|n| {
         let watch_id = format!("w{}", n.next_watch);
         n.next_watch += 1;

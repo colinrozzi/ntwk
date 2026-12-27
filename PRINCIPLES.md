@@ -9,7 +9,7 @@ Each one says what was decided, why, what it means in practice, and where it was
 
 ## The node is only a store
 
-A node checks an event's signature and id, stores it, and tells whoever is watching. It
+A node checks an event's encoding, id and signature, stores it, and tells whoever is watching. It
 never reads an event's body, computes state, or decides what to sync.
 
 **Why:** a core small enough to hold in your head. field-node grew entries, gates, doors,
@@ -119,7 +119,8 @@ it's well formed, its id is the hash of its bytes, and its signature is its auth
 parents exist, depth, order and heads are the reader's job, because what counts as complete is
 something only the application knows.
 
-The code and the principles above still say "state machine" for both.
+The event and the node are built this way (ticket t-0ac5a07afa05). The rest of the code, and the
+principles above, still say "state machine" for both.
 [docs/proposals/NTWKS.md](docs/proposals/NTWKS.md) has the event's format, and why.
 
 *Decided 2026-12-26 (ticket t-4878dc0f06ad).*
