@@ -15,7 +15,8 @@
 //!
 //! The protocol works on hex: it splits ids by prefix and sums them. So events' ids lose their
 //! `sha256:` on the way in to it, and get it back on the way out to the node. A scope's name is its
-//! ntwk's id, whole.
+//! ntwk's id, as bare as those, which is what apps' syncers call it too (sync/src/lib.rs). The index
+//! and the rules are by that name; the node and the host say an id whole.
 //!
 //! The protocol calls back into this entry while it runs (for ids, events, the policy), so nothing
 //! here holds the state while it calls the protocol.
@@ -30,7 +31,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
-use ntwk_event::{hex_of_id, hex_of_key, id_from_hex, is_id};
+use ntwk_event::{hex_of_id, hex_of_key, id_from_hex};
 use packr_guest::{export, import, pack_types, Value, ValueType};
 use theater_guest::StateCell;
 
@@ -110,7 +111,7 @@ struct State {
     /// the node's own key: its name, and its hex
     node_name: String,
     node: String,
-    /// every machine's ids, as the protocol has them: bare hex
+    /// every machine's ids, by the machine's: all as the protocol has them, bare hex
     index: BTreeMap<String, BTreeSet<String>>,
     /// who each named machine syncs with, besides my own nodes
     rules: BTreeMap<String, BTreeSet<String>>,
@@ -189,8 +190,8 @@ fn unhex(h: &str) -> Option<Vec<u8>> {
     h.as_bytes().chunks(2).map(|p| Some(n(p[0])? << 4 | n(p[1])?)).collect()
 }
 
-/// A key, as the protocol has it: bare hex
-fn is_key(x: &str) -> bool {
+/// A key, or a ntwk's scope, as the protocol has them: bare hex
+fn is_hex64(x: &str) -> bool {
     x.len() == 64 && x.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
@@ -297,7 +298,7 @@ fn app_offer(key: String) -> Vec<String> {
 fn app_take_up(key: String, scope: String) -> bool {
     // my own node, syncing everything: its machines are mine to sync too
     STATE.with_mut(|st| {
-        if key == st.me && st.everything && is_id(&scope) {
+        if key == st.me && st.everything && is_hex64(&scope) {
             st.index.entry(scope).or_default();
             return true;
         }
@@ -338,7 +339,7 @@ fn app_in_scopes(scopes: Vec<String>, ids: Vec<String>) -> Vec<String> {
 #[export(name = "ntwk:sync/app.scopes-of")]
 fn app_scopes_of(text: Vec<u8>) -> Vec<String> {
     // none for a text the node would refuse
-    ntwk_event::parse(&text).map(|e| e.network().to_string()).into_iter().collect()
+    ntwk_event::parse(&text).ok().and_then(|e| hex_of_id(e.network()).map(|h| h.to_string())).into_iter().collect()
 }
 
 #[export(name = "ntwk:sync/app.get")]
@@ -405,9 +406,9 @@ fn setup(node: String, listen: String) -> Value {
 
 #[export(name = "ntwk:sync/syncer.sync")]
 fn sync(sm: String, keys: Vec<String>) -> Value {
-    if !is_id(&sm) || !keys.iter().all(|k| is_key(k)) {
+    let (Some(sm), true) = (hex_of_id(&sm).map(|h| h.to_string()), keys.iter().all(|k| is_hex64(k))) else {
         return unit_answer(Err("sync: wants a machine (sha256:<64 hex>) and 64-hex keys".to_string()));
-    }
+    };
     STATE.with_mut(|st| {
         st.rules.entry(sm.clone()).or_default().extend(keys);
         st.index.entry(sm).or_default();
@@ -465,7 +466,7 @@ fn status() -> Value {
                 Some(ks) if !ks.is_empty() => format!(", also with {}", ks.iter().map(|k| &k[..8]).collect::<Vec<_>>().join(" ")),
                 _ => String::new(),
             };
-            out.push_str(&format!("machine {} {} events{}\n", &hex_of_id(sm).unwrap_or(sm)[..16], ids.len(), with));
+            out.push_str(&format!("machine {} {} events{}\n", &sm[..16], ids.len(), with));
         }
         for p in &st.peers {
             out.push_str(&format!("peer {} {}\n", p.address, p.conn.as_deref().map(|c| describe(c)).unwrap_or_else(|| "not connected".to_string())));
@@ -516,7 +517,8 @@ fn handle_send(message: Vec<u8>) -> Value {
     STATE.with_mut(|st| {
         for e in items(field(&n, "stored").unwrap_or(&Value::Bool(false))) {
             let (id, sm) = (text(field(e, "id")), text(field(e, "sm")));
-            let Some(id) = hex_of_id(&id).map(|h| h.to_string()) else { continue };
+            let (Some(id), Some(sm)) = (hex_of_id(&id), hex_of_id(&sm)) else { continue };
+            let (id, sm) = (id.to_string(), sm.to_string());
             if st.index.entry(sm.clone()).or_default().insert(id.clone()) {
                 fresh.push(rec("stored-event", vec![("id", s(&id)), ("scopes", strings(&[sm]))]));
             }

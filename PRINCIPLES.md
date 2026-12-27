@@ -83,6 +83,20 @@ a new option in the default one.
 
 *Decided 2026-12-22 (CORE.md 5.1).*
 
+## A ntwk's scope is its id's bare hex
+
+On the wire a ntwk is named as every event is there: by the 64 hex of its id, without the `sha256:`.
+
+**Why:** two peers sync a scope only if both call it the same, and nothing fails when they don't. The
+default syncer said `sha256:<hex>` and the apps bare hex, so they connected and synced nothing. Bare
+hex is what event ids already are on the wire, and what the apps already said.
+
+**So:** a syncer, an app's or the default one, takes the algorithm's name off where it meets its node,
+and puts it back there. The library doesn't enforce it: a scope that isn't a ntwk can have any name
+its apps agree on.
+
+*Decided in building, ticket t-762a66fbfbf9 (2026-12-27).*
+
 ## Apps get events after their parents, from a library
 
 `causal/` hands an app the events of one ntwk, each once all its parents in that ntwk have been

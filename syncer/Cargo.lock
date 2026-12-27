@@ -1747,6 +1747,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "ntwk-event"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "ntwk-host"
 version = "0.1.0"
 dependencies = [
@@ -1763,11 +1770,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ntwk-sync"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "ntwk-event",
+]
+
+[[package]]
 name = "ntwk-syncer"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
+ "ntwk-event",
  "ntwk-host",
+ "ntwk-sync",
  "serde",
  "sha2",
  "tempfile",
