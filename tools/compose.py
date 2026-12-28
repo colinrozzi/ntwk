@@ -5,7 +5,7 @@
 
 Every import a component makes that another one exports (same interface and name) is linked to it;
 the rest (host functions) stay imports of the actor, which presents the entry's exports. Needs
-`packr` (0.25) and binaryen's `wasm-merge` on PATH.
+`packr` (0.26) and binaryen's `wasm-merge` on PATH.
 """
 import json, os, subprocess, sys, tempfile
 

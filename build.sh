@@ -20,7 +20,7 @@ mkdir -p build
 cp node/target/$out/ntwk_node.wasm build/ntwk-node.wasm
 cp sync/package/target/$out/ntwk_sync_package.wasm build/ntwk-sync.wasm
 cp causal/package/target/$out/ntwk_causal_package.wasm build/ntwk-causal.wasm
-packr inspect build/ntwk-causal.wasm >/dev/null # its interface can be found: see causal/package/build.rs
+packr inspect build/ntwk-causal.wasm >/dev/null # its interface can be found
 cp client/target/$out/ntwk_client.wasm build/ntwk-client.wasm
 python3 tools/compose.py -o build/ntwk-syncer.wasm syncer/actor/target/$out/ntwk_syncer_actor.wasm build/ntwk-sync.wasm build/ntwk-client.wasm
 (cd cmd && cargo build -q --release)
