@@ -104,7 +104,7 @@ tools/compose.py -o my-actor.wasm my-entry.wasm build/ntwk-sync.wasm build/ntwk-
 
 Each import one package makes that another exports is linked (an import names a whole interface,
 so declare all of an interface you import, as its package's .pact does); the rest stay host
-imports. Needs `packr` 0.25 and binaryen's `wasm-merge`: both are in the dev shell, and
+imports. Needs `packr` 0.26 and binaryen's `wasm-merge`: both are in the dev shell, and
 `nix run github:colinrozzi/ntwk#ntwk-compose -- -o ...` brings its own.
 
 ### From another flake

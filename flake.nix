@@ -16,12 +16,12 @@
         # Composes packages into actors (tools/compose.py). Its crate carries its Cargo.lock
         packr = pkgs.rustPlatform.buildRustPackage rec {
           pname = "packr";
-          version = "0.25.3";
+          version = "0.26.0";
           src = pkgs.fetchCrate {
             inherit pname version;
-            hash = "sha256-aQ8V76DJoh6VxJL0SkpsZseLL4owzi1elWJBApBa2zI=";
+            hash = "sha256-16WlOSTok72HdbxUDfIULfbx5geXreNT8wAmLUhNC60=";
           };
-          cargoHash = "sha256-4lhUvcug2+0Chm4Z0OwC1SeXc74Z99KVnjHw/Tp52E8=";
+          cargoHash = "sha256-+QevLUxYv/ot4KMHNsAUQ8zyPh7UkFrm4tc338NDafg=";
           nativeBuildInputs = [ pkgs.pkg-config ];
           buildInputs = [ pkgs.zstd ];
           # its tests want wasm fixtures built outside the crate
