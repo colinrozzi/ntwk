@@ -19,7 +19,8 @@ kinds of event count in it (an `<id>` and a `<key>` are as in [NTWKS.md](NTWKS.m
 nodes could each see a different first. With one key handing out names, no agreement is needed. Whoever
 wants to hand out names themselves starts a packages ntwk of their own. A machine follows one.
 
-As in tickets, an event is judged by what its author had seen, the events it descends from.
+A release is judged as tickets judges what a member writes: by what its author had seen, the events it
+descends from.
 
 ## A release
 
@@ -37,14 +38,15 @@ type = "rpc"
 ```
 
 - **`type`** is `module` (the bytes are one Wisp source file) or `actor` (a wasm).
-- **After the blank line**, for an actor, is its Theater manifest without `name` and `package`, which the
-  release already says. Its handlers and permissions are the grants the actor needs. What differs by machine
-  is left as `{home}` and `{sync}`, as in keeper's list. A module has none: it runs with its session's grants.
+- **After the blank line**, for an actor, is its Theater manifest without `name`, `version` and `package`,
+  which the release already says. Its handlers and permissions are the grants the actor needs. What differs
+  by machine is left as `{home}` and `{sync}`, as in keeper's list. A module has none: it runs with its
+  session's grants.
 - **`version`** is a name, not a number: nothing compares two. There's no "latest", because what that loads
   would depend on what a node has synced so far.
 - **A version is released once.** A release that follows an accepted one of the same package and version
-  doesn't count. Two made without seeing each other both do, and if their contents differ, loading that
-  version is an error that lists them.
+  doesn't count. Two made without seeing each other both do, and if they differ in hash or manifest, loading
+  that version is an error that lists them.
 
 ## The bytes
 
@@ -86,6 +88,6 @@ Theater lets no actor grant more than it has.
 ## The limit
 
 `remove` stops an honest publisher. One whose key was stolen can sign a release that doesn't follow the
-removal, and it counts. It can't change what a version already in use loads: a different release of it
-makes that version an error. Refusing it takes agreement on which came first, which is what a quorum rule
-(ticket t-0b8bcf) would give.
+removal, and it counts. If it's of a version that exists, that version becomes an error, but a node that
+hasn't got the real release yet loads the false one. `pkg:sha256:` isn't affected. Refusing such a release
+takes nodes that agree the removal counts and it doesn't: a job for a quorum rule (ticket t-0b8bcf).
