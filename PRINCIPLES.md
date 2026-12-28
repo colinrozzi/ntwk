@@ -267,6 +267,12 @@ ntwk's state machine's to decide. Native programs (theater-repl, `ntwk`) aren't 
 
 *Decided 2026-12-27.*
 
+A packages ntwk's creator says who may release each package. "The first to use a name owns it" would need an
+order of arrival, which a ntwk doesn't have. The bytes aren't events: a wasm can be larger than an event may
+be, and every node keeps every event. [docs/proposals/PACKAGES.md](docs/proposals/PACKAGES.md) has the design.
+
+*This part proposed in ticket t-30076e12b91d.*
+
 ## Where it's going: front ends are actors
 
 Front ends start as pages served by actors. The long-term goal is a whole Theater node in
