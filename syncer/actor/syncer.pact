@@ -84,6 +84,7 @@ imports {
         activate: func(connection-id: string) -> result<_, string>,
         set-active: func(connection-id: string, mode: string) -> result<_, string>,
         send: func(connection-id: string, data: list<u8>) -> result<u64, string>,
+        set-write-timeout: func(timeout-ms: u64) -> result<_, string>,
         close: func(connection-id: string) -> result<_, string>,
     }
     theater:simple/keys {

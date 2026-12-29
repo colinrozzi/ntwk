@@ -32,7 +32,9 @@ interface ntwk-node {
         // news, which the watcher then asks for:
         //   ntwk-stored <watch-id>
         // Until it has asked, it isn't sent another: a burst of events, however many, is one message
-        // in its mailbox, never one each
+        // in its mailbox, never one each. A watcher that has ended loses its watch when the node next
+        // has news for it: one started in its place watches again, since the last pos it read. So
+        // register with the message server before watching
         watch: func(watcher: string, ntwks: option<list<ntwk-id>>, since: option<pos>) -> result<string, node-error>
 
         // What's stored for a watch after a position (none: from the watch's start), oldest first, at

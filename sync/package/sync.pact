@@ -75,7 +75,8 @@ exports {
     // a connection opened, by this side (initiator) or the other: answers the hello
     ntwk:sync/protocol.open: func(conn: string, initiator: bool) -> out,
     ntwk:sync/protocol.closed: func(conn: string) -> bool,
-    // bytes arrived on a connection
+    // bytes arrived on a connection. If sending what this or another answers fails, part of a frame may
+    // have gone: close that connection, and say so (closed)
     ntwk:sync/protocol.receive: func(conn: string, data: list<u8>) -> out,
     // the node stored these: push them
     ntwk:sync/protocol.stored: func(events: list<stored-event>) -> out,

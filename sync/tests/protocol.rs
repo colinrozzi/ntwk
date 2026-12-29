@@ -558,3 +558,104 @@ fn a_peer_says_who_it_is_once() {
     let why = says(&mut net, a, &[plain, auth, hello(&node, &vouch(&me, &node))]);
     assert!(why.as_deref().unwrap_or("").contains("a second one"), "{why:?}");
 }
+
+/// The frames in these bytes, whole
+fn frames(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let (mut rest, mut out) = (bytes, Vec::new());
+    while !rest.is_empty() {
+        let nl = rest.iter().position(|&b| b == b'\n').unwrap();
+        let end = nl + 1 + std::str::from_utf8(&rest[..nl]).unwrap().parse::<usize>().unwrap();
+        out.push(rest[nl + 1..end].to_vec());
+        rest = &rest[end..];
+    }
+    out
+}
+
+/// Bytes sent in an [`Out`]
+fn sent(out: &Out) -> Vec<u8> {
+    out.send.iter().flat_map(|(_, b)| b.clone()).collect()
+}
+
+/// Two peers, by hand: b connects to a, and everything a sends is kept until b reads it. Answers what
+/// a sent once b has asked for all it has and stopped reading, and both
+fn asked_for_everything(events: &[(String, Vec<u8>)], older: bool) -> (Peer, Peer, Vec<u8>) {
+    let peer = || Peer { app: Mem::new(1, true), sync: Sync::new() };
+    let (mut a, mut b) = (peer(), peer());
+    events.iter().for_each(|ev| drop(a.app.store(&ev.1).unwrap()));
+    // an older peer says nothing of what it takes
+    let says = |out: Out| -> Vec<u8> {
+        let all = frames(&sent(&out));
+        let kept = all.into_iter().filter(|f| !older || !f.starts_with(b"want +"));
+        kept.flat_map(|f| [format!("{}\n", f.len()).into_bytes(), f].concat()).collect()
+    };
+    let mut to_b = sent(&a.sync.open(&mut a.app, "b", false));
+    let mut to_a = says(b.sync.open(&mut b.app, "a", true));
+    loop {
+        let asks = frames(&to_a).iter().any(|f| f.starts_with(b"want ") && !f.starts_with(b"want +"));
+        to_b.extend(sent(&a.sync.receive(&mut a.app, "b", &to_a)));
+        if asks {
+            return (a, b, to_b);
+        }
+        to_a = says(b.sync.receive(&mut b.app, "a", &std::mem::take(&mut to_b)));
+    }
+}
+
+/// However much a peer asked for, it's sent no more than it said it takes until it has read that. Then
+/// it gets it all, a little at a time, with an event larger than that too
+#[test]
+fn a_peer_is_sent_only_what_it_takes() {
+    let k = SigningKey::from_bytes(&[9; 32]);
+    let mut all = chat(&k, "x", 20);
+    all.push(event(&k, Some(&all[0].0), &"big".repeat(300_000)));
+    for i in 0..9 {
+        all.push(event(&k, Some(&all[0].0), &format!("{i} {}", "x".repeat(60_000))));
+    }
+    // what a socket has to hold: the window, one piece over, and frames' lengths
+    let most = ntwk_sync::WINDOW + (20 << 10);
+    let (mut a, mut b, mut to_b) = asked_for_everything(&all, false);
+    assert!(to_b.len() > ntwk_sync::WINDOW / 2 && to_b.len() < most, "{} bytes", to_b.len());
+    // and nothing more, whatever comes
+    let late = event(&k, Some(&all[0].0), "late");
+    a.app.store(&late.1).unwrap();
+    assert!(sent(&a.sync.stored(&mut a.app, &[(late.0.clone(), vec![all[0].0.clone()])])).is_empty());
+    all.push(late);
+
+    while !to_b.is_empty() {
+        assert!(to_b.len() < most, "{} bytes at once", to_b.len());
+        let out = b.sync.receive(&mut b.app, "a", &to_b);
+        assert!(out.close.is_empty(), "{:?}", out.close);
+        let out = a.sync.receive(&mut a.app, "b", &sent(&out));
+        assert!(out.close.is_empty(), "{:?}", out.close);
+        to_b = sent(&out);
+    }
+    assert!(b.app.holds(&all));
+}
+
+/// A peer from before peers said what they take is sent everything at once, as it was
+#[test]
+fn an_older_peer_is_sent_everything_at_once() {
+    let k = SigningKey::from_bytes(&[9; 32]);
+    let g = event(&k, None, "kind chat\nname old\n");
+    let all: Vec<_> = std::iter::once(g.clone()).chain((0..5).map(|i| event(&k, Some(&g.0), &format!("{i} {}", "x".repeat(60_000))))).collect();
+    let (_, mut b, to_b) = asked_for_everything(&all, true);
+    assert!(to_b.len() > 300_000 && !frames(&to_b).iter().any(|f| f.starts_with(b"part ")));
+    b.sync.receive(&mut b.app, "a", &to_b);
+    assert!(b.app.holds(&all));
+}
+
+/// Only an event goes in pieces: a peer can't hide another frame in them, or go on forever
+#[test]
+fn only_an_event_goes_in_pieces() {
+    let k = SigningKey::from_bytes(&[1; 32]);
+    let mut net = Net::default();
+    let a = net.add(Mem::new(1, true));
+    let mut says_then = |payloads: &[Vec<u8>]| {
+        let nonce = format!("{:032x}", net.peers[a].app.nonces + 1);
+        let auth = format!("auth {}", hex(&k.sign(format!("ntwk-sync 1 {nonce}").as_bytes()).to_bytes())).into_bytes();
+        let start = [format!("hello {} aa", public(&k)).into_bytes(), auth];
+        says(&mut net, a, &[&start[..], payloads].concat())
+    };
+    assert!(says_then(&[b"end end end want x".to_vec()]).unwrap().contains("isn't an event"));
+    let piece = [b"part ".to_vec(), vec![b'x'; 1 << 20]].concat();
+    assert!(says_then(&[piece.clone(), piece.clone(), piece]).unwrap().contains("too big"));
+}

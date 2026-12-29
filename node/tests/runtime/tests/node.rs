@@ -615,6 +615,35 @@ async fn a_burst_is_one_message() {
     assert_eq!(next_note(&node, &mut live_rx, Some(200)).await.1.len(), 1);
 }
 
+/// A watcher that's gone, as an actor that trapped is, is told nothing more: its watch goes with it. The
+/// one that takes its place watches again, and misses nothing; the others' watches stay
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gone_watchers_watch_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let router = MessageRouter::new();
+    let node = start(dir.path(), router.clone()).await;
+    let colin = key(1);
+    let every = || Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
+    let watch = async |id: TheaterId, since| string(&result(node.call("watch", vec![s(&id.to_string()), every(), opt_u64(since)]).await).unwrap());
+    let ((gone, gone_rx), (stays, mut stays_rx)) = (watcher(&router).await, watcher(&router).await);
+    let (w1, w2) = (watch(gone, None).await, watch(stays, None).await);
+
+    router.unregister_actor(gone).await;
+    drop(gone_rx);
+    let genesis = event(&colin, None, &[], "g");
+    node.admit(&genesis).await.unwrap();
+    assert_eq!(case(&result(node.call("news", vec![s(&w1), opt_u64(None)]).await).unwrap_err()), "no-such-watch");
+
+    let (again, mut again_rx) = watcher(&router).await;
+    let w3 = watch(again, Some(0)).await;
+    assert_eq!(next_note(&node, &mut again_rx, None).await, (w3.clone(), vec![(1, genesis.id.clone())]));
+    assert_eq!(next_note(&node, &mut stays_rx, None).await, (w2.clone(), vec![(1, genesis.id.clone())]));
+    let next = event(&colin, Some(&genesis.id), &[&genesis.id], "next");
+    node.admit(&next).await.unwrap();
+    assert_eq!(next_note(&node, &mut again_rx, Some(1)).await, (w3, vec![(2, next.id.clone())]));
+    assert_eq!(next_note(&node, &mut stays_rx, Some(1)).await, (w2, vec![(2, next.id.clone())]));
+}
+
 /// (name, key)
 async fn key_of(n: &Node) -> Result<(String, String), String> {
     n.call("key", vec![]).await.map(|k| (string(field(&k, "name")), string(field(&k, "key"))))

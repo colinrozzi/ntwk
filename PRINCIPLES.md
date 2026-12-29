@@ -49,6 +49,28 @@ hold to the same.
 *Decided 2026-12-27 (ticket t-9925fd2ccef1): one message per burst. That the watcher asks for the
 events is proposed there.*
 
+## No peer can hold up another
+
+What a peer does, or doesn't, touches its own connection only. Each side of a sync says how many bytes it
+takes, and is sent no more until it says it has dealt with them. What waits, waits as event ids. An event too
+big to go at once goes in pieces.
+
+**Why:** one actor drives all of an app's connections, one call at a time, and Theater's `tcp.send` waits
+until the peer reads. So one peer that didn't read stopped the app for all of them: a new connection got no
+hello, a closed one wasn't noticed, two nodes with a lot for each other waited on each other for good, and
+after 300 s the call trapped and ended the core. It looked like one connection per person, as the peers were
+one person's.
+
+**So:** a side sends more than a few bytes only through the protocol, which keeps to what the peer takes. A
+bound on each send is the fallback, for a peer too old to say, and a connection a send failed on is closed.
+Anything new that waits on a peer inside an actor's call has to be bounded too.
+
+A bound alone was rejected: it cuts off a slow peer that's fine, and two nodes that each have a lot for the
+other would cut each other off again and again. So was a queue in Theater's `send`: it would hold a peer's
+whole backlog in memory, where here it's ids.
+
+*Decided in building, ticket t-bcb3f6823637 (2026-12-29).*
+
 ## Apps compute state
 
 A state machine's state is whatever its app computes from its events. The node holds the
