@@ -23,8 +23,10 @@ use core::fmt;
 use sha2::{Digest, Sha256};
 
 mod accept;
+mod quorum;
 mod vouch;
 pub use accept::{accept, accepted, accepting, accepting_of};
+pub use quorum::{members, quorum_rules, settle, settled, Members, Quorum};
 pub use vouch::{vouch, vouched};
 
 const ID: &str = "sha256";

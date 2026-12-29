@@ -46,6 +46,12 @@ record accepted {
     follows: list<string>,
 }
 
+// the nodes that have to agree, by their keys, as a ntwk's genesis names them, and how many of them
+record quorum {
+    threshold: u32,
+    members: list<string>,
+}
+
 imports {
     theater:simple/rpc {
         call: func(actor-id: string, function: string, params: value, options: value) -> value,
@@ -92,6 +98,25 @@ exports {
     ntwk:client/accepting.accept: func(input: string, rules: string, events: list<accepted>) -> result<string, string>,
     // that id, with nothing written
     ntwk:client/accepting.output: func(input: string, rules: string) -> result<string, string>,
+
+    // The quorum rule (../docs/proposals/QUORUM.md): an event of a ntwk is final once the threshold of the member
+    // nodes that its genesis names have accepted it, by the app's rules. It reads the members' accepting ntwks
+    // from this node, so an app syncs those (`outputs`) wherever it syncs the ntwk, and asks what's final as
+    // events of them come. `input` and `rules` are the app's, as it gives them to accepting.accept.
+    //
+    // The members and the threshold that a genesis's body names, if any: lines `quorum <k>` and `member <key>`,
+    // before its first blank one. An error if that's no quorum: more than half of them have to agree
+    ntwk:client/quorum.named: func(body: list<u8>) -> result<option<quorum>, string>,
+    // the members' accepting ntwks, in the order the genesis names them. An error if it isn't here, or names none
+    ntwk:client/quorum.outputs: func(input: string, rules: string) -> result<list<string>, string>,
+    // The events this node has accepted, as its store has it. Rules whose choice depends on what came first, as
+    // which of two rivals to accept, ask this before they choose: what they chose before can't be worked out again
+    ntwk:client/quorum.accepted: func(input: string, rules: string) -> result<list<string>, string>,
+    // the events that are final and weren't answered yet: all of them, the first time. It needs no key
+    ntwk:client/quorum.final: func(input: string, rules: string) -> result<list<string>, string>,
+    // Write the consensus ntwk: this node's accept of each final event, once, whose parents are the member accepts
+    // that make it final. Like accepting.accept, it writes only what the node lacks, and answers the output's id
+    ntwk:client/quorum.write: func(input: string, rules: string) -> result<string, string>,
 
     // read an event's text
     ntwk:client/events.read: func(text: list<u8>) -> result<event, string>,

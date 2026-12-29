@@ -5,12 +5,12 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
-use ntwk_event::{accept, accepting, encode, id_of, key_from_hex, parse, to_sign, vouch, Event};
+use ntwk_event::{accept, accepted, accepting, encode, id_of, key_from_hex, members, parse, quorum_rules, settle, settled, to_sign, vouch, Event, Quorum};
 use packr_guest::{export, import, pack_types, Value, ValueType};
 use theater_guest::StateCell;
 
@@ -154,6 +154,17 @@ fn files(ids: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
         }
     }
     Ok(out)
+}
+
+/// The ids of the events the node holds in a ntwk, after a position, and the position of the last: a page of
+/// them, and whether more follow
+fn listed(ntwk: &str, after: u64) -> Result<(Vec<String>, u64, bool), String> {
+    let from = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(after))) };
+    let page = node("list", vec![s(ntwk), from, Value::U32(256)])?;
+    let Some(Value::List { items, .. }) = field(&page, "entries") else { return Err("list: no entries".to_string()) };
+    let last = items.last().and_then(|e| field(e, "pos")).and_then(|p| if let Value::U64(p) = p { Some(*p) } else { None });
+    let ids = items.iter().filter_map(|e| if let Some(Value::String(id)) = field(e, "core").and_then(|c| field(c, "id")) { Some(id.clone()) } else { None }).collect();
+    Ok((ids, last.unwrap_or(after), matches!(field(&page, "more"), Some(Value::Bool(true)))))
 }
 
 fn forget(watch: &str) {
@@ -319,6 +330,100 @@ fn write_output(input: &str, rules: &str) -> Result<(), String> {
     }
 }
 
+/// Which events this node's output of an input accepts, as its store has it, and by which accepts. `of` reads one.
+/// Anyone can write an event in any ntwk: only what this node signed is its word
+fn written(input: &str, rules: &str, of: fn(&Event) -> Option<String>) -> Result<Vec<(String, String)>, String> {
+    let (output, key) = with_output(input, rules, |o| (o.id.clone(), o.key.1.clone()))?;
+    let (mut found, mut after, mut more) = (Vec::new(), 0, true);
+    while more {
+        let ids;
+        (ids, after, more) = listed(&output, after)?;
+        for (id, file) in files(&ids)? {
+            let e = read(&file[64..])?;
+            if e.author == key {
+                found.extend(of(&e).map(|event| (event, id)));
+            }
+        }
+    }
+    Ok(found)
+}
+
+// ── the quorum rule ─────────────────────────────────────────────────────────
+
+/// What the members of a ntwk have accepted by an app's rules (docs/proposals/QUORUM.md), as far as it's been read
+struct Agreed {
+    quorum: Quorum,
+    /// each member's output, and the position it's read up to
+    read: Vec<(String, u64)>,
+    /// final, and not answered yet
+    unsaid: Vec<String>,
+    /// what the node's consensus ntwk had when this started is noted
+    resumed: bool,
+}
+
+/// By the input and the app's rules
+static AGREED: StateCell<BTreeMap<(String, String), Agreed>> = StateCell::new();
+
+/// What the members of a ntwk have accepted, as far as it's been read. Its genesis has to be here: it names them
+fn with_agreed<T>(input: &str, rules: &str, f: impl FnOnce(&mut Agreed) -> T) -> Result<T, String> {
+    if !AGREED.is_set() {
+        AGREED.set(BTreeMap::new());
+    }
+    let of = (input.to_string(), rules.to_string());
+    if !AGREED.with(|a| a.contains_key(&of)) {
+        let (_, file) = files(&[input.to_string()])?.pop().ok_or_else(|| format!("the genesis of {} isn't here", input))?;
+        let names = members(read(&file[64..])?.body).map_err(|r| r.to_string())?.ok_or_else(|| format!("{} names no members", input))?;
+        let quorum = Quorum::new(&names, input, rules).map_err(|r| r.to_string())?;
+        let read = quorum.outputs().map(|o| (o.to_string(), 0)).collect();
+        AGREED.with_mut(|a| a.insert(of.clone(), Agreed { quorum, read, unsaid: Vec::new(), resumed: false }));
+    }
+    Ok(AGREED.with_mut(|a| f(a.get_mut(&of).unwrap())))
+}
+
+/// Read what's new in the members' outputs. The position moves only once what's up to it was taken in
+fn read_members(input: &str, rules: &str) -> Result<(), String> {
+    for n in 0..with_agreed(input, rules, |a| a.read.len())? {
+        let mut more = true;
+        while more {
+            let (output, after) = with_agreed(input, rules, |a| a.read[n].clone())?;
+            let (ids, last);
+            (ids, last, more) = listed(&output, after)?;
+            let files = files(&ids)?;
+            let events = files.iter().map(|(_, f)| read(&f[64..])).collect::<Result<Vec<_>, _>>()?;
+            with_agreed(input, rules, |a| {
+                a.unsaid.extend(events.iter().filter_map(|e| a.quorum.take(e)));
+                a.read[n].1 = last;
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Write the consensus accepts the node lacks
+fn write_agreed(input: &str, rules: &str) -> Result<String, String> {
+    read_members(input, rules)?;
+    let by = quorum_rules(rules);
+    if !with_agreed(input, rules, |a| a.resumed)? {
+        // a final event is accepted once, though more members may have accepted it since
+        let before = written(input, &by, settled)?;
+        with_output(input, &by, |o| o.accepts.extend(before))?;
+        with_agreed(input, rules, |a| a.resumed = true)?;
+    }
+    let done = with_output(input, &by, |o| o.accepts.keys().cloned().collect::<BTreeSet<_>>())?;
+    let new: Vec<(String, Vec<String>)> = with_agreed(input, rules, |a| a.quorum.finals().filter(|e| !done.contains(*e)).filter_map(|e| Some((e.clone(), a.quorum.proof(e)?))).collect())?;
+    with_output(input, &by, |o| {
+        for (event, proof) in new {
+            let text = settle(&o.key.1, &o.id, &event, &proof).map_err(|r| r.to_string())?;
+            let id = id_of(&text);
+            o.accepts.insert(event, id.clone());
+            o.unwritten.push((id, text));
+        }
+        Ok::<_, String>(())
+    })??;
+    write_output(input, &by)?;
+    with_output(input, &by, |o| o.id.clone())
+}
+
 // ── exports ─────────────────────────────────────────────────────────────────
 
 #[export(name = "ntwk:client/node.use")]
@@ -423,6 +528,40 @@ fn accept_export(input: String, rules: String, events: Value) -> Value {
 #[export(name = "ntwk:client/accepting.output")]
 fn output(input: String, rules: String) -> Value {
     string(with_output(&input, &rules, |o| o.id.clone()).map_err(|e| format!("accepting: {}", e)))
+}
+
+fn quorum_list(r: Result<Vec<String>, String>) -> Value {
+    answer(r.map(|l| strings(&l)).map_err(|e| format!("quorum: {}", e)), ValueType::List(Box::new(ValueType::String)))
+}
+
+#[export(name = "ntwk:client/quorum.named")]
+fn quorum_named(body: Vec<u8>) -> Value {
+    let quorum = || ValueType::Record("quorum".to_string());
+    let r = members(&body).map(|m| {
+        let named = m.map(|m| Box::new(rec("quorum", vec![("threshold", Value::U32(m.threshold as u32)), ("members", strings(&m.nodes))])));
+        Value::Option { inner_type: quorum(), value: named }
+    });
+    answer(r.map_err(|r| format!("quorum: {}", r)), ValueType::Option(Box::new(quorum())))
+}
+
+#[export(name = "ntwk:client/quorum.outputs")]
+fn quorum_outputs(input: String, rules: String) -> Value {
+    quorum_list(with_agreed(&input, &rules, |a| a.quorum.outputs().map(|o| o.to_string()).collect()))
+}
+
+#[export(name = "ntwk:client/quorum.accepted")]
+fn quorum_accepted(input: String, rules: String) -> Value {
+    quorum_list(written(&input, &rules, accepted).map(|w| w.into_iter().map(|(event, _)| event).collect()))
+}
+
+#[export(name = "ntwk:client/quorum.final")]
+fn quorum_final(input: String, rules: String) -> Value {
+    quorum_list(read_members(&input, &rules).and_then(|_| with_agreed(&input, &rules, |a| core::mem::take(&mut a.unsaid))))
+}
+
+#[export(name = "ntwk:client/quorum.write")]
+fn quorum_write(input: String, rules: String) -> Value {
+    string(write_agreed(&input, &rules).map_err(|e| format!("quorum: {}", e)))
 }
 
 #[export(name = "ntwk:client/events.read")]

@@ -70,8 +70,14 @@ output needs no saved state and no migration: an app works out all of it each ti
 what isn't there. That's how a store from before this gets its output, and how one that was cut short is
 completed.
 
-**It needn't be synced.** Every node that has the input and the rules writes the same of it. Sending it to a
-reader without the rules is an app's choice, like any sync.
+**Unless events compete.** Where two can't both win, a node accepts the one it has first, and that follows from
+no event ([proposals/QUORUM.md](proposals/QUORUM.md)). So such rules ask what their node accepted before
+(`quorum.accepted`) and keep to it, and two nodes' accepts can differ in this: which of two rivals each has, and so
+which parents the accepts have that follow them.
+
+**It needn't be synced**, but to a quorum. Every node that has the input and the rules writes the same of it. Sending
+it to a reader without the rules is an app's choice, like any sync. A member's of a quorum has to reach whoever works
+out what's final.
 
 ## For an app
 
@@ -84,6 +90,35 @@ identity.vouch(person)                    once, at the start
 The app gives each accepted event, in causal order, with the accepted events it follows. Its keys grant
 must cover its node's key (NODE-KEYS.md). A node whose key is gone is still a store, so an app shouldn't stop
 for that: it says so, and the output is written when the key is back.
+
+## What a quorum accepted
+
+A ntwk whose genesis names members has a second kind of output, the consensus ntwk
+([proposals/QUORUM.md](proposals/QUORUM.md)). It has the same genesis, with `rules quorum 1 of <the app's rules>`, and
+an accept for each event that enough members accepted:
+
+```
+evt 1
+ntwk <that genesis>
+author <the node's key>
+parent <a member's accept>       as many as the threshold, and nothing else
+body <len>
+kind accept
+event <the event it accepts>
+```
+
+The event isn't a parent, which is how a reader tells the two kinds of accept apart. The parents prove it: accepts of
+that event, each by a member, in the member's own accepting ntwk. From ntwk-client:
+
+```
+quorum.named(body)               the members and the threshold a genesis names
+quorum.outputs(input, rules)     the members' accepting ntwks: sync these with the input
+quorum.accepted(input, rules)    what this node accepted before: ask before choosing between rivals
+quorum.final(input, rules)       what's final and wasn't answered yet
+quorum.write(input, rules)       write the consensus ntwk; answers its id
+```
+
+Members run the same version of the rules: another version's output is another ntwk, and isn't counted.
 
 ## For a reader
 
