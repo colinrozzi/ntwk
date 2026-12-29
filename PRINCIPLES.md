@@ -239,10 +239,32 @@ its reader, not a ntwk.
 
 **So:** whether a derived ntwk syncs is its state machine's choice. It has to reach the nodes that read
 it: where everyone reading also runs the rules, as with tickets and agents, it can stay on its node; a
-layer above that reads it from other nodes, such as a quorum, needs it synced. The quorum rule is
-ticket t-0b8bcf.
+layer above that reads it from other nodes, such as a quorum, needs it synced. The quorum rule is the next
+entry.
 
 *Colin, 2026-12-27.*
+
+## Where it's going: consensus is a quorum of member nodes, ordered by ancestry
+
+Where two events can't both win, as with a named tag (Colin: "named deployments like <project-name>:latest"), a
+node accepts one only if it descends from the one it accepts now for that name, or it has none yet. An event is final
+once a threshold of member nodes have accepted it. The members are a static list of nodes in the ntwk's genesis, by
+their keys, not people for now, and the threshold is more than half.
+
+**Why:** Colin: "ordering is determined by ancestry, there is no need for a 'behind' to ever exist".
+
+**So:**
+
+- Every node holds every input event. Only which of two rivals each accepted differs.
+- The consensus accept's parents are exactly the member accepts that make the threshold. So it proves itself, and any
+  node can compute it.
+- A split blocks nothing: the next event, which follows what its writer had seen, is a move for every node, and settles
+  it ("the ntwk just keeps moving").
+- The first quorum is three nodes on one Mac, 2 of 3, distributed later.
+
+[docs/proposals/QUORUM.md](docs/proposals/QUORUM.md) has the design.
+
+*Colin, 2026-12-28 (ticket t-afb2c798e371).*
 
 ## Where it's going: install, don't build
 
