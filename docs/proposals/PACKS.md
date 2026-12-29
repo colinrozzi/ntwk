@@ -6,7 +6,7 @@ a ntwk is Colin's (2026-12-27); the rest is proposed. Native programs stay with 
 
 ## The decision
 
-**A packs ntwk's creator says who may release each pack.** Its genesis names it, and three more
+**A packs ntwk's creator says who may release each pack.** Its genesis names it, and four more
 kinds of event count in it (an `<id>` and a `<key>` are as in [NTWKS.md](NTWKS.md)):
 
 | event | written by | body |
@@ -14,6 +14,7 @@ kinds of event count in it (an `<id>` and a `<key>` are as in [NTWKS.md](NTWKS.m
 | `publisher` | the creator | `pack <name>`, `key <key>`: this key may release this pack |
 | `remove` | the creator | the same: it no longer may |
 | `release` | the creator, or a publisher of that pack | below |
+| `tag` | the same | below |
 
 **Why:** "the first to use a name owns it" needs to know who was first, and a ntwk has no such order: two
 nodes could each see a different first. With one key handing out names, no agreement is needed. Whoever
@@ -42,11 +43,17 @@ type = "rpc"
   which the release already says. Its handlers and permissions are the grants the actor needs. What differs
   by machine is left as `{home}` and `{sync}`, as in keeper's list. A module has none: it runs with its
   session's grants.
-- **`version`** is a name, not a number: nothing compares two. There's no "latest", because what that loads
-  would depend on what a node has synced so far.
+- **`version`** is a name, not a number: nothing compares two. So what's latest is said, by a tag (below).
 - **A version is released once.** A release that follows an accepted one of the same pack and version
   doesn't count. Two made without seeing each other both do, and if they differ in hash or manifest, loading
   that version is an error that lists them.
+
+## A tag
+
+`counter:latest` is a tag: an event that a pack's publisher, or the creator, writes to name one of its releases, and
+moves by writing the next. That there are such names is Colin's (2026-12-28), and replaces "there's no latest". Nodes
+that have synced different tags would load different things, so a tag only counts once it's final: accepted by a quorum
+of the member nodes that the packs ntwk's genesis names ([QUORUM.md](QUORUM.md)).
 
 ## The bytes
 
@@ -62,12 +69,13 @@ fetched a release, only its author's node has the bytes.
 
 ## Loading
 
-A pack is named in one of two ways:
+A pack is named in one of three ways:
 
 - `pack:counter@1.2.0`: the accepted release of that version, and so its hash and manifest.
+- `pack:counter:latest`: the release that tag names, once it's final.
 - `pack:sha256:<hex>`: those bytes, whoever released them. The hash is all the proof needed.
 
-**From the REPL**, both work by calling the pack-registry actor, so a session that may not call it can't
+**From the REPL**, all work by calling the pack-registry actor, so a session that may not call it can't
 load from it:
 
 ```lisp
