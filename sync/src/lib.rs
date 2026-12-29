@@ -38,6 +38,13 @@
 //! 4. **push**: the app tells it of each event its node stores ([`Sync::stored`]), and it goes at
 //!    once to every peer one of its scopes is active with (not back to the one it came from).
 //!
+//! **What a peer takes.** One actor often drives every connection, and a send to a peer that isn't
+//! reading would hold it, and so every other peer. So each side says how many bytes it takes (`want
+//! +<bytes>`: [`WINDOW`] at first, then as many as it has dealt with, at least every 16 KiB of them), and is
+//! sent no more than that: little enough that the sockets hold it, so a send never waits for the peer. The
+//! rest waits here, events by their ids. A peer that never says so (from before this) is sent everything at
+//! once, so an app bounds how long a send may take, and closes a connection a send failed on.
+//!
 //! Both sides must agree on what belongs in a scope: an event one keeps and the other refuses is
 //! offered again at every reconcile. A peer can't forge an event, only withhold one: the defence is
 //! a second peer.
@@ -51,7 +58,9 @@
 //! range <scope> <prefix|-> <sum> <count>
 //! have <scope> <prefix|-> <id>...
 //! want <id>...
+//! want +<bytes>                      this side takes this many more
 //! event <64-byte signature><text>
+//! part <bytes>, end <bytes>          an event frame too big to go at once: its pieces, in order
 //! ```
 //!
 //! Not yet: unsubscribing a live connection; encryption; binding the handshake to the connection
@@ -61,7 +70,7 @@
 
 extern crate alloc;
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -74,6 +83,16 @@ pub const LIST_AT: usize = 32;
 pub const MAX_FRAME: usize = 2 << 20;
 /// The most scopes one subscribe names, and the most ids one want asks for
 const MAX_NAMES: usize = 4096;
+/// How many bytes of frames a side takes before it has dealt with them. A connection's sockets have to
+/// hold this and a [`PIECE`]: the smallest buffers in use, macOS's, are 128 KiB at each end
+pub const WINDOW: usize = 64 << 10;
+/// How many bytes dealt with before the peer is told. Part of the protocol: a side that waited for more
+/// could leave one with a smaller window waiting for good
+const TOLD_EVERY: usize = 16 << 10;
+/// The largest frame sent whole to a peer that says what it takes: a larger one goes in pieces
+const PIECE: usize = 16 << 10;
+/// The most events read from the app at once to be sent. It starts from one, as each can be a MiB
+const READ_AT_ONCE: usize = 32;
 
 /// What the library needs of the app that drives it
 pub trait App {
@@ -148,23 +167,15 @@ impl Out {
         }
     }
 
-    fn events(&mut self, conn: &str, files: &[(String, Vec<u8>)]) {
-        for (_, file) in files {
-            let mut p = b"event ".to_vec();
-            p.extend_from_slice(file);
-            self.frame(conn, &p);
-        }
-    }
+}
 
-    fn merge(&mut self, other: Out) {
-        for (c, b) in other.send {
-            match self.send.iter_mut().find(|(x, _)| *x == c) {
-                Some((_, buf)) => buf.extend_from_slice(&b),
-                None => self.send.push((c, b)),
-            }
-        }
-        self.close.extend(other.close);
-    }
+/// What waits to be sent to a peer
+enum Waiting {
+    Frame(Vec<u8>),
+    /// an event, by its id: read from the app when it goes
+    Event(String),
+    /// what's left of a frame, after this many bytes of it
+    Rest(Vec<u8>, usize),
 }
 
 struct Conn {
@@ -180,9 +191,26 @@ struct Conn {
     ours: BTreeSet<String>,
     theirs: BTreeSet<String>,
     started: BTreeSet<String>,
+    waiting: VecDeque<Waiting>,
+    /// the most it takes at once, if it says so
+    takes: Option<usize>,
+    /// bytes of frames sent that it hasn't said it dealt with
+    unread: usize,
+    /// bytes of its frames dealt with here, that it hasn't been told of
+    read: usize,
+    /// the pieces so far of a frame it's sending
+    pieces: Vec<u8>,
 }
 
 impl Conn {
+    fn queue(&mut self, frame: String) {
+        self.waiting.push_back(Waiting::Frame(frame.into_bytes()));
+    }
+
+    fn queue_events(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.waiting.extend(ids.into_iter().map(Waiting::Event));
+    }
+
     fn active(&self) -> impl Iterator<Item = &String> {
         self.ours.iter().filter(|s| self.theirs.contains(*s))
     }
@@ -236,6 +264,11 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{:02x}", x)).collect()
+}
+
+/// How many more bytes a frame says its sender takes, if that's what it says
+fn more_wanted(frame: &[u8]) -> Option<usize> {
+    core::str::from_utf8(frame.strip_prefix(b"want +")?).ok()?.parse().ok()
 }
 
 fn wire(prefix: &str) -> &str {
@@ -295,6 +328,11 @@ impl Sync {
                 ours: BTreeSet::new(),
                 theirs: BTreeSet::new(),
                 started: BTreeSet::new(),
+                waiting: VecDeque::new(),
+                takes: None,
+                unread: 0,
+                read: 0,
+                pieces: Vec::new(),
             },
         );
         let mut out = Out::default();
@@ -331,7 +369,15 @@ impl Sync {
                 self.fail(&mut out, conn, why);
                 break;
             }
+            if let Some(c) = self.conns.get_mut(conn).filter(|_| more_wanted(&frame).is_none()) {
+                c.read += frame.len();
+            }
         }
+        if let Some(c) = self.conns.get_mut(conn).filter(|c| c.verified && c.read >= TOLD_EVERY) {
+            out.frame(conn, format!("want +{}", c.read).as_bytes());
+            c.read = 0;
+        }
+        self.release(app, &mut out);
         out
     }
 
@@ -339,10 +385,8 @@ impl Sync {
     /// what became active
     pub fn refresh(&mut self, app: &mut impl App) -> Out {
         let mut out = Out::default();
-        let conns: Vec<String> = self.conns.keys().cloned().collect();
-        for c in conns {
-            self.subscribe(app, &c, &mut out);
-        }
+        self.subscribe_all(app);
+        self.release(app, &mut out);
         out
     }
 
@@ -352,28 +396,16 @@ impl Sync {
         let mut out = Out::default();
         let unheard = self.conns.values().any(|c| c.verified && events.iter().any(|(_, scopes)| scopes.iter().any(|s| !c.ours.contains(s))));
         if unheard {
-            out.merge(self.refresh(app));
+            self.subscribe_all(app);
         }
-        let targets: Vec<(String, Vec<String>)> = self
-            .conns
-            .iter()
-            .filter(|(_, c)| c.verified)
-            .map(|(id, c)| (id.clone(), events.iter().filter(|(ev, scopes)| scopes.iter().any(|s| c.is_active(s)) && self.came_from.get(ev) != Some(id)).map(|(ev, _)| ev.clone()).collect()))
-            .filter(|(_, ids): &(String, Vec<String>)| !ids.is_empty())
-            .collect();
-        if !targets.is_empty() {
-            let mut wanted: Vec<String> = targets.iter().flat_map(|(_, ids)| ids.iter().cloned()).collect();
-            wanted.sort();
-            wanted.dedup();
-            let files = app.get(&wanted);
-            for (conn, ids) in targets {
-                let these: Vec<(String, Vec<u8>)> = files.iter().filter(|(id, _)| ids.contains(id)).cloned().collect();
-                out.events(&conn, &these);
-            }
+        for (id, c) in self.conns.iter_mut().filter(|(_, c)| c.verified) {
+            let these: Vec<String> = events.iter().filter(|(ev, scopes)| scopes.iter().any(|s| c.is_active(s)) && self.came_from.get(ev) != Some(id)).map(|(ev, _)| ev.clone()).collect();
+            c.queue_events(these);
         }
         for (id, _) in events {
             self.came_from.remove(id);
         }
+        self.release(app, &mut out);
         out
     }
 
@@ -409,13 +441,60 @@ impl Sync {
         Ok(Some(frame))
     }
 
-    fn subscribe(&mut self, app: &mut impl App, conn: &str, out: &mut Out) {
+    /// Send each peer what waits for it, as far as it takes it
+    fn release(&mut self, app: &mut impl App, out: &mut Out) {
+        // an event is often sent to every peer: read it once
+        let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let mut at_once = 1;
+        for (conn, c) in &mut self.conns {
+            while c.takes.map_or(true, |most| c.unread < most) {
+                let Some(next) = c.waiting.pop_front() else { break };
+                let (frame, at) = match next {
+                    Waiting::Frame(f) => (f, 0),
+                    Waiting::Rest(f, at) => (f, at),
+                    Waiting::Event(id) => {
+                        if !files.contains_key(&id) {
+                            files.clear();
+                            let mut ids = Vec::from([id.clone()]);
+                            ids.extend(c.waiting.iter().map_while(|w| if let Waiting::Event(id) = w { Some(id.clone()) } else { None }).take(at_once - 1));
+                            files.extend(app.get(&ids));
+                            at_once = if files.values().any(|f| f.len() > PIECE) { 1 } else { (at_once * 2).min(READ_AT_ONCE) };
+                        }
+                        // none: the app no longer has it
+                        let Some(file) = files.get(&id) else { continue };
+                        ([b"event ", file.as_slice()].concat(), 0)
+                    }
+                };
+                let left = &frame[at..];
+                if c.takes.is_none() || (at == 0 && left.len() <= PIECE) {
+                    c.unread += left.len();
+                    out.frame(conn, left);
+                    continue;
+                }
+                let (word, n) = if left.len() > PIECE { ("part ", PIECE) } else { ("end ", left.len()) };
+                c.unread += word.len() + n;
+                out.frame(conn, &[word.as_bytes(), &left[..n]].concat());
+                if n < left.len() {
+                    c.waiting.push_front(Waiting::Rest(frame, at + n));
+                }
+            }
+        }
+    }
+
+    fn subscribe_all(&mut self, app: &mut impl App) {
+        let conns: Vec<String> = self.conns.keys().cloned().collect();
+        for c in conns {
+            self.subscribe(app, &c);
+        }
+    }
+
+    fn subscribe(&mut self, app: &mut impl App, conn: &str) {
         let Some(c) = self.conns.get_mut(conn) else { return };
         let Some(key) = c.whose.clone().filter(|_| c.verified) else { return };
         let new: Vec<String> = app.offer(&key).into_iter().filter(|s| is_scope(s) && !c.ours.contains(s)).collect();
         c.ours.extend(new.iter().cloned());
         for batch in new.chunks(64) {
-            out.frame(conn, format!("subscribe {}", batch.join(" ")).as_bytes());
+            c.queue(format!("subscribe {}", batch.join(" ")));
         }
         // the side that connected starts each newly active scope's reconcile
         if c.initiator {
@@ -423,7 +502,7 @@ impl Sync {
             c.started.extend(todo.iter().cloned());
             for scope in todo {
                 let (sum, count) = app.fingerprints(&scope, &[String::new()]).pop().unwrap_or_default();
-                out.frame(conn, format!("range {} - {} {}", scope, sum, count).as_bytes());
+                c.queue(format!("range {} - {} {}", scope, sum, count));
             }
         }
     }
@@ -439,6 +518,16 @@ impl Sync {
         let text = || core::str::from_utf8(rest).map_err(|_| format!("{}: not text", word));
         let verified = self.conns.get(conn).map_or(false, |c| c.verified);
 
+        if let Some(n) = more_wanted(frame).filter(|_| verified) {
+            if let Some(c) = self.conns.get_mut(conn) {
+                match c.takes {
+                    // the first says how much it takes at once
+                    None => (c.takes, c.unread) = (Some(n.clamp(1, WINDOW)), 0),
+                    Some(_) => c.unread = c.unread.saturating_sub(n),
+                }
+            }
+            return Ok(());
+        }
         match word {
             "hello" => {
                 // the vouch is an event file, not text
@@ -485,7 +574,9 @@ impl Sync {
                     return Err(format!("{}: a key this side doesn't sync with", &whose[..8]));
                 }
                 self.conns.get_mut(conn).unwrap().verified = true;
-                self.subscribe(app, conn, out);
+                // before anything that has it send much
+                out.frame(conn, format!("want +{}", WINDOW).as_bytes());
+                self.subscribe(app, conn);
                 Ok(())
             }
             _ if !verified => Err(format!("{} before the handshake", word)),
@@ -504,9 +595,9 @@ impl Sync {
                 }
                 if took_up {
                     // a scope new to this side: offer it on every connection it may go to
-                    out.merge(self.refresh(app));
+                    self.subscribe_all(app);
                 } else {
-                    self.subscribe(app, conn, out);
+                    self.subscribe(app, conn);
                 }
                 Ok(())
             }
@@ -524,13 +615,14 @@ impl Sync {
                 if mine == *sum && n.to_string() == *count {
                     return Ok(());
                 }
+                let c = self.conns.get_mut(conn).ok_or("no such connection")?;
                 if n <= LIST_AT || prefix.len() == 64 {
                     let ids = app.ids(scope, prefix);
-                    out.frame(conn, format!("have {} {} {}", scope, wire(prefix), ids.join(" ")).trim_end().as_bytes());
+                    c.queue(format!("have {} {} {}", scope, wire(prefix), ids.join(" ")).trim_end().to_string());
                 } else {
                     let subs: Vec<String> = "0123456789abcdef".chars().map(|d| format!("{}{}", prefix, d)).collect();
                     for (sub, (sum, count)) in subs.iter().zip(app.fingerprints(scope, &subs)) {
-                        out.frame(conn, format!("range {} {} {} {}", scope, sub, sum, count).as_bytes());
+                        c.queue(format!("range {} {} {} {}", scope, sub, sum, count));
                     }
                 }
                 Ok(())
@@ -546,15 +638,13 @@ impl Sync {
                 }
                 let theirs: BTreeSet<String> = f.filter(|i| is_id(i) && i.starts_with(prefix)).take(MAX_NAMES).map(|i| i.to_string()).collect();
                 let mine: BTreeSet<String> = app.ids(scope, prefix).into_iter().collect();
-                let they_lack: Vec<String> = mine.difference(&theirs).cloned().collect();
                 let i_lack: Vec<String> = theirs.difference(&mine).cloned().collect();
-                if !they_lack.is_empty() {
-                    let files = app.get(&they_lack);
-                    out.events(conn, &files);
-                }
+                let c = self.conns.get_mut(conn).ok_or("no such connection")?;
+                // asking is short, so it goes first: a lot of events don't hold it up
                 if !i_lack.is_empty() {
-                    out.frame(conn, format!("want {}", i_lack.join(" ")).as_bytes());
+                    c.queue(format!("want {}", i_lack.join(" ")));
                 }
+                c.queue_events(mine.difference(&theirs).cloned());
                 Ok(())
             }
             "want" => {
@@ -562,11 +652,25 @@ impl Sync {
                 let active: Vec<String> = self.conns.get(conn).map(|c| c.active().cloned().collect()).unwrap_or_default();
                 let asked: Vec<String> = text()?.split(' ').filter(|i| is_id(i)).take(MAX_NAMES).map(|i| i.to_string()).collect();
                 let ids = if asked.is_empty() { asked } else { app.in_scopes(&active, &asked) };
-                if !ids.is_empty() {
-                    let files = app.get(&ids);
-                    out.events(conn, &files);
+                if let Some(c) = self.conns.get_mut(conn) {
+                    c.queue_events(ids);
                 }
                 Ok(())
+            }
+            "part" | "end" => {
+                let c = self.conns.get_mut(conn).ok_or("no such connection")?;
+                if c.pieces.len() + rest.len() > MAX_FRAME {
+                    return Err("a frame in pieces that's too big".to_string());
+                }
+                c.pieces.extend_from_slice(rest);
+                if word == "part" {
+                    return Ok(());
+                }
+                let whole = core::mem::take(&mut c.pieces);
+                if !whole.starts_with(b"event ") {
+                    return Err("a frame in pieces that isn't an event".to_string());
+                }
+                self.handle(app, conn, &whole, out)
             }
             "event" => {
                 if rest.len() < 64 {

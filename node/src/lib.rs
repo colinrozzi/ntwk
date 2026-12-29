@@ -317,21 +317,27 @@ fn own_key() -> Result<NodeKey, String> {
 /// (`news`), and until it has, it isn't told again. So however many events come while it's busy,
 /// a watch has one message in its watcher's mailbox: a message per event would fill the mailbox, and
 /// then this would wait on a watcher that waits on the node.
+///
+/// A watcher that's gone loses its watch. The actor that takes its place has another id, and watches
+/// for itself.
 fn tell(watch_id: &str) {
     let watcher = NODE.with_mut(|n| n.watches.get_mut(watch_id).filter(|w| !w.told).map(|w| {
         w.told = true;
         w.watcher.clone()
     }));
     let Some(watcher) = watcher else { return };
-    if let Err(e) = send(watcher.clone(), format!("ntwk-stored {}\n", watch_id).into_bytes()) {
-        log(format!("ntwk-node: watch {}: send to {} failed: {}", watch_id, watcher, e));
-        // it has no message to answer: the next event tries again
-        NODE.with_mut(|n| {
-            if let Some(w) = n.watches.get_mut(watch_id) {
-                w.told = false;
-            }
-        });
-    }
+    let Err(e) = send(watcher.clone(), format!("ntwk-stored {}\n", watch_id).into_bytes()) else { return };
+    // Theater's word for an actor with no mailbox: it ended, and nothing runs under its id again
+    let gone = e.contains("Actor not found");
+    log(format!("ntwk-node: watch {}: send to {} failed{}: {}", watch_id, watcher, if gone { ", so it's dropped" } else { "" }, e));
+    NODE.with_mut(|n| {
+        if gone {
+            n.watches.remove(watch_id);
+        } else if let Some(w) = n.watches.get_mut(watch_id) {
+            // it has no message to answer: the next event tries again
+            w.told = false;
+        }
+    });
 }
 
 fn wants(w: &Watch, c: &Core) -> bool {

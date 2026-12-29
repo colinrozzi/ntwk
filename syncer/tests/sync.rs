@@ -28,6 +28,7 @@ struct Peer {
     syncer: Syncer,
     listen: String,
     home: Arc<tempfile::TempDir>,
+    commands: mpsc::UnboundedSender<TheaterCommand>,
 }
 
 /// A host with a node and a syncer that syncs everything with my own nodes, its keys in `keys`
@@ -43,10 +44,12 @@ async fn peer_with(keys: &std::path::Path, everything: bool) -> Peer {
 /// [`peer_with`], in this folder
 async fn peer_in(home: Arc<tempfile::TempDir>, keys: &std::path::Path, everything: bool) -> Peer {
     let listen = ntwk_syncer::free_address().unwrap();
-    let host = ntwk_host::Builder::with_keys(home.path(), keys).handler(ntwk_syncer::tcp_template(vec![listen.clone()])).start().await.unwrap();
+    let builder = ntwk_host::Builder::with_keys(home.path(), keys).handler(ntwk_syncer::tcp_template(vec![listen.clone()]));
+    let commands = builder.commands();
+    let host = builder.start().await.unwrap();
     let opts = Options { listen: listen.clone(), peers_dir: None, peers: Vec::new(), everything, sync: Vec::new() };
     let syncer = ntwk_syncer::start(&host, opts).await.unwrap();
-    Peer { host, syncer, listen, home }
+    Peer { host, syncer, listen, home, commands }
 }
 
 // ── events ──────────────────────────────────────────────────────────────────
@@ -482,4 +485,171 @@ async fn an_app_signs_as_its_node() {
             r => panic!("granted {grant}: {r:?}"),
         }
     }
+}
+
+// ── many nodes of one person, and peers that don't read ─────────────────────
+
+/// The key a folder of keys has for the person
+fn person(keys: &std::path::Path) -> SigningKey {
+    let seed = std::fs::read_to_string(keys.join("ntwk-me.key")).unwrap();
+    let seed: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&seed.trim()[2 * i..2 * i + 2], 16).unwrap()).collect();
+    SigningKey::from_bytes(&seed.try_into().unwrap())
+}
+
+/// A chat of `n` events of most of a megabyte each, on this node: more than the sockets between two
+/// nodes hold, so whoever sends it all waits for its peer to read
+async fn big_chat(p: &Peer, seed: u8, n: usize) -> (String, Vec<u8>, Vec<u8>) {
+    let k = SigningKey::from_bytes(&[seed; 32]);
+    let g = event(&k, None, &format!("kind chat\nname big {seed}\n"));
+    p.admit(&g).await;
+    for i in 0..n {
+        p.admit(&event(&k, Some(&g.0), &format!("{i} {}", "x".repeat(900 << 10)))).await;
+    }
+    g
+}
+
+/// Of the bytes a peer would send, those one from before peers said how much they take would
+fn as_before(bytes: &[u8]) -> Vec<u8> {
+    let (mut rest, mut out) = (bytes, Vec::new());
+    while !rest.is_empty() {
+        let nl = rest.iter().position(|&b| b == b'\n').unwrap();
+        let end = nl + 1 + std::str::from_utf8(&rest[..nl]).unwrap().parse::<usize>().unwrap();
+        if !rest[nl + 1..].starts_with(b"want +") {
+            out.extend_from_slice(&rest[..end]);
+        }
+        rest = &rest[end..];
+    }
+    out
+}
+
+/// Another node of this person, connected to `to`, which asks for all it has and then never reads
+/// again, as one whose machine sleeps, or that's busy, doesn't. Hold what it answers to keep it connected
+async fn stops_reading(keys: &std::path::Path, to: &Peer, before: bool) -> TcpStream {
+    let mut app = App::new(person(keys));
+    let mut sync = ntwk_sync::Sync::new();
+    // little room at this end, so it takes less to fill what's between
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(16 << 10).unwrap();
+    let mut conn = socket.connect(to.listen.parse().unwrap()).await.unwrap();
+    let mut out = sync.open(&mut app, "k", true);
+    let mut buf = vec![0; 64 << 10];
+    loop {
+        let bytes: Vec<u8> = out.send.into_iter().flat_map(|(_, b)| b).collect();
+        // it asks for events: that's the last it's heard of
+        let asks = String::from_utf8_lossy(&as_before(&bytes)).contains("\nwant ");
+        conn.write_all(&if before { as_before(&bytes) } else { bytes }).await.unwrap();
+        if asks {
+            return conn;
+        }
+        let n = tokio::time::timeout(Duration::from_secs(10), conn.read(&mut buf)).await.expect("the syncer answers").unwrap();
+        out = sync.receive(&mut app, "k", &buf[..n]);
+        assert!(out.close.is_empty(), "{:?}", out.close);
+    }
+}
+
+/// Wait until a node's status satisfies this
+async fn until_status(p: &Peer, within: u64, what: &str, ok: impl Fn(&str) -> bool) {
+    let mut last = String::new();
+    let seen = tokio::time::timeout(Duration::from_secs(within), async {
+        loop {
+            last = p.syncer.status().await.unwrap();
+            if ok(&last) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(seen.is_ok(), "never: {what}; the last status was\n{last}");
+}
+
+fn incoming(status: &str) -> usize {
+    status.lines().filter(|l| l.starts_with("incoming ")).count()
+}
+
+/// Two nodes of one person sync through a third at once, each getting what the other says; and one can
+/// go and come back while the other stays
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_of_my_nodes_sync_with_a_third_at_once() {
+    let keys = tempfile::tempdir().unwrap();
+    let (k, a, b) = (peer(keys.path()).await, peer(keys.path()).await, peer(keys.path()).await);
+    let c = SigningKey::from_bytes(&[7; 32]);
+    let g = event(&c, None, "kind chat\nname both\n");
+    k.admit(&g).await;
+    let (x, y) = tokio::join!(a.syncer.add_peer(&k.listen), b.syncer.add_peer(&k.listen));
+    x.and(y).unwrap();
+    until_all_hold(&[&k, &a, &b], 1 + 3 * VOUCH).await;
+    a.admit(&event(&c, Some(&g.0), "from a")).await;
+    b.admit(&event(&c, Some(&g.0), "from b")).await;
+    until_all_hold(&[&k, &a, &b], 3 + 3 * VOUCH).await;
+
+    let home = a.home.clone();
+    a.commands.send(TheaterCommand::ShutdownRuntime).unwrap();
+    drop(a);
+    until_status(&k, 10, "one of them gone", |s| incoming(s) == 1).await;
+    b.admit(&event(&c, Some(&g.0), "while a was away")).await;
+    let a = peer_in(home, keys.path(), true).await;
+    a.syncer.add_peer(&k.listen).await.unwrap();
+    until_all_hold(&[&k, &a, &b], 4 + 3 * VOUCH).await;
+    a.admit(&event(&c, Some(&g.0), "a again")).await;
+    b.admit(&event(&c, Some(&g.0), "b still")).await;
+    until_all_hold(&[&k, &a, &b], 6 + 3 * VOUCH).await;
+}
+
+/// A node of mine that stops reading holds up no other: another connects and gets everything, a peer that
+/// goes is seen to, and what's new still goes round
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_stops_reading_holds_up_no_other() {
+    one_that_stops_reading(false, 5).await
+}
+
+/// The same for one from before peers said how much they take: it's dropped, which takes a little longer
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_node_that_stops_reading_is_dropped() {
+    one_that_stops_reading(true, 20).await
+}
+
+async fn one_that_stops_reading(before: bool, within: u64) {
+    let keys = tempfile::tempdir().unwrap();
+    let (k, b) = (peer(keys.path()).await, peer(keys.path()).await);
+    let big = big_chat(&k, 8, 7).await;
+    let idle = TcpStream::connect(&k.listen).await.unwrap();
+    until_status(&k, 5, "the idle one connected", |s| incoming(s) == 1).await;
+    let stopped = stops_reading(keys.path(), &k, before).await;
+    drop(idle);
+    until_status(&k, within, "the one that went is gone", |s| !s.contains("connecting")).await;
+
+    b.syncer.add_peer(&k.listen).await.unwrap();
+    until_status(&b, within, "connected", |s| s.contains(&format!("{} {} syncing", k.listen, &k.syncer.key()[..8]))).await;
+    until_all_hold(&[&k, &b], 8 + 2 * VOUCH).await;
+    b.admit(&event(&SigningKey::from_bytes(&[8; 32]), Some(&big.0), "still going")).await;
+    until_all_hold(&[&k, &b], 9 + 2 * VOUCH).await;
+    drop(stopped);
+}
+
+/// Two nodes that each have more for the other than the sockets between them hold: neither can wait for
+/// the other to read before it reads itself
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_nodes_with_a_lot_for_each_other_both_get_it() {
+    let keys = tempfile::tempdir().unwrap();
+    let (a, b) = (peer(keys.path()).await, peer(keys.path()).await);
+    big_chat(&a, 9, 8).await;
+    big_chat(&b, 10, 8).await;
+    a.syncer.add_peer(&b.listen).await.unwrap();
+    until_all_hold(&[&a, &b], 18 + 2 * VOUCH).await;
+}
+
+/// A call into an actor has 300 s, waiting on a send included, and one that takes longer traps when the
+/// send ends. So a peer that doesn't read for longer than that, and then goes, would end the syncer
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "takes over five minutes: run it after changing how the syncer sends"]
+async fn a_node_that_doesnt_read_for_minutes_and_goes_ends_nothing() {
+    let keys = tempfile::tempdir().unwrap();
+    let k = peer(keys.path()).await;
+    big_chat(&k, 11, 7).await;
+    let stopped = stops_reading(keys.path(), &k, true).await;
+    tokio::time::sleep(Duration::from_secs(310)).await;
+    drop(stopped);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    until_status(&k, 10, "still there", |s| s.contains("everything")).await;
 }

@@ -52,6 +52,8 @@ fn tcp_listen(address: String) -> Result<String, String>;
 fn tcp_activate(conn: String) -> Result<(), String>;
 #[import(module = "theater:simple/tcp", name = "set-active")]
 fn tcp_set_active(conn: String, mode: String) -> Result<(), String>;
+#[import(module = "theater:simple/tcp", name = "set-write-timeout")]
+fn tcp_set_write_timeout(ms: u64) -> Result<(), String>;
 #[import(module = "theater:simple/tcp", name = "send")]
 fn tcp_send(conn: String, data: Vec<u8>) -> Result<u64, String>;
 #[import(module = "theater:simple/tcp", name = "close")]
@@ -99,6 +101,11 @@ fn notification(message: Vec<u8>) -> Value;
 
 /// The person's key: one per key folder, so all my nodes are mine by it
 const PERSON: &str = "ntwk-me";
+
+/// How long a send may take. The protocol sends a peer only what it says it takes, which the sockets
+/// hold, so only one that doesn't say (from before that) and isn't reading gets here: while it does,
+/// every other peer waits, so it's soon dropped. Well under the 30 s a caller of this actor waits
+const SEND_MS: u64 = 10_000;
 
 struct Peer {
     address: String,
@@ -214,16 +221,22 @@ fn sum(ids: &[&String]) -> String {
 
 /// Send what the protocol said to send, close what it said to close
 fn act(out: Value) {
+    let mut failed: Vec<String> = Vec::new();
     for send in items(field(&out, "send").unwrap_or(&Value::Bool(false))) {
         let conn = text(field(send, "conn"));
         let data = field(send, "data").map(as_bytes).unwrap_or_default();
         if let Err(e) = tcp_send(conn.clone(), data) {
-            log(format!("ntwk-syncer: send on {}: {}", conn, e));
+            // part of a frame may have gone, so nothing can follow it
+            log(format!("ntwk-syncer: dropping {}: send: {}", conn, e));
+            failed.push(conn);
         }
     }
     for close in items(field(&out, "close").unwrap_or(&Value::Bool(false))) {
         let conn = text(field(close, "conn"));
         log(format!("ntwk-syncer: dropping {}: {}", conn, text(field(close, "why"))));
+        failed.push(conn);
+    }
+    for conn in failed {
         let _ = tcp_close(conn.clone());
         sync_closed(conn.clone());
         forget(&conn);
@@ -397,6 +410,7 @@ fn setup(node: String, listen: String) -> Value {
         let every = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
         node_watch(self_id(), every, since)?;
+        tcp_set_write_timeout(SEND_MS)?;
         tcp_listen(listen.clone()).map_err(|e| format!("listening on {}: {}", listen, e))?;
         log(format!("ntwk-syncer: node {} of {} on {}", &node[..8], &me[..8], listen));
         Ok(Value::String(me))

@@ -180,6 +180,12 @@ and count of its ids under a hex prefix, split 16 ways until a range holds 32 or
 ids themselves) and push each new event from then on. Nothing of any other ntwk is offered,
 fetched or accepted on that connection. See `sync/src/lib.rs`.
 
+Any number of one person's nodes, or anyone's, can sync with a node at once: a connection is told apart by
+itself, never by whose it is. Each side says how much it takes before it has dealt with it, and is sent no
+more, so one that's slow, or stops reading, holds up only itself. An app that drives its connections from one
+actor also bounds its sends (Theater's `set-write-timeout`), for a peer too old to say what it takes, and
+closes a connection a send failed on.
+
 Each node has a key of its own, which it proves itself with, and its person vouches for it with a
 signed event ([docs/NODE-KEYS.md](docs/NODE-KEYS.md)). Your key is in one folder on a machine
 (`$NTWK_KEYS`, or `~/.local/share/ntwk/keys`), so every node there is yours.
