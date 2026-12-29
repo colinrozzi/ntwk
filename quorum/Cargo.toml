@@ -1,0 +1,11 @@
+[package]
+name = "ntwk-quorum"
+version = "0.1.0"
+edition = "2021"
+description = "The quorum rule: what enough member nodes accepted is final (docs/proposals/QUORUM.md)"
+
+[workspace]
+
+[dependencies]
+ntwk-event = { path = "../event" }
+ntwk-accepting = { path = "../accepting" }

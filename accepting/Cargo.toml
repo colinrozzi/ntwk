@@ -1,0 +1,10 @@
+[package]
+name = "ntwk-accepting"
+version = "0.1.0"
+edition = "2021"
+description = "Accepting ntwks: what a state machine accepted of its input, as events (README.md)"
+
+[workspace]
+
+[dependencies]
+ntwk-event = { path = "../event" }

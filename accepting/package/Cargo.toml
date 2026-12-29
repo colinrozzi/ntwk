@@ -1,0 +1,20 @@
+[package]
+name = "ntwk-accepting-package"
+version = "0.1.0"
+edition = "2021"
+description = "ntwk-accepting as a packr package: writes what a state machine accepts, through ntwk-client"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+packr-guest = "0.24"
+theater-guest = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+ntwk-event = { path = "../../event" }
+ntwk-accepting = { path = ".." }
+
+[profile.release]
+opt-level = "s"
+lto = true

@@ -20,6 +20,20 @@ node. Only actors inside Theater talk to a node.
 
 *Decided 2026-12-20 and 2026-12-21 (CORE.md 3.3, 3.8).*
 
+## The core is what every participant must agree on
+
+The core is what a participant has to have in common with the others to interoperate: the node, the event
+format, sync, and the client (node, events, identity). What only some apps share is a library of its own,
+beside the core in this repo: `accepting/`, `quorum/`.
+
+**Why:** Colin, about accepting: "we could keep it in the ntwk project, but lets move it into its own library
+inside there".
+
+**So:** a library has its own crate, package and interface (`ntwk:accepting/...`), and an app that doesn't use it
+doesn't have it. The core never depends on one. A library reaches the node through the client, like any app.
+
+*Decided by Colin 2026-12-28 (ticket t-afb2c798e371).*
+
 ## A burst is one message
 
 The node tells a watcher about a burst of stored events in one message, not one per event. The message
@@ -140,14 +154,14 @@ need the nodes to agree. And one format means a reader of any app's output reads
 **So:** two nodes' accepts of one event are two events that say the same: outputs are compared by what they
 accept, and never merged. An app works its output out again at each start and writes what's missing, so
 there's nothing to migrate. Rules that come to accept something else get a new version, and with it a
-new output. [docs/ACCEPTING.md](docs/ACCEPTING.md) has the format.
+new output. [accepting/README.md](accepting/README.md) has the format.
 
 *Decided in building, ticket t-adc6a01ef41f (2026-12-27), from the principle below that state machines always
 write a ntwk.*
 
 ## Reusable parts are packr packages
 
-Shared pieces (`ntwk-sync`, `ntwk-causal`, `ntwk-client`) are packr packages, composed into actors. An
+Shared pieces (`ntwk-sync`, `ntwk-causal`, `ntwk-client`, `ntwk-accepting`, `ntwk-quorum`) are packr packages, composed into actors. An
 actor is an entry, which owns Theater's callbacks, plus packages.
 
 *Decided 2026-12-22.*

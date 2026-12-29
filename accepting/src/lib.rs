@@ -1,4 +1,4 @@
-//! An accepting ntwk: what a state machine accepted of its input, as events (docs/ACCEPTING.md).
+//! An accepting ntwk: what a state machine accepted of its input, as events (README.md).
 //!
 //! Its genesis says which ntwk it's of and by which rules, and each event after it accepts one of the
 //! input's. All are signed by the node that ran the rules.
@@ -16,12 +16,18 @@
 //!
 //! Nothing else is in them, so what a node writes follows from its key, the rules and the input alone:
 //! written again, in whatever order, they're the same events.
+//!
+//! `package/` is this as a packr package, which writes them.
+
+#![no_std]
+
+extern crate alloc;
 
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::{encode, is_id, Event, Refused};
+use ntwk_event::{encode, is_id, Event, Refused};
 
 /// The text of the genesis of a node's accepting ntwk, of this input by these rules. The rules' name says
 /// their version too: ones that accept something else are others, with an output of their own

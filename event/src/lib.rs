@@ -22,9 +22,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use sha2::{Digest, Sha256};
 
-mod accept;
 mod vouch;
-pub use accept::{accept, accepted, accepting, accepting_of};
 pub use vouch::{vouch, vouched};
 
 const ID: &str = "sha256";

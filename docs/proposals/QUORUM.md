@@ -45,7 +45,7 @@ three nodes on one Mac, 2 of 3, to be distributed later.
 ## The ntwks
 
 1. **The input**: every tag anyone wrote. Every node holds all of it.
-2. **Each member's accepting ntwk** ([ACCEPTING.md](../ACCEPTING.md)), as today, without the rivals it didn't accept.
+2. **Each member's accepting ntwk** ([accepting/](../../accepting/README.md)), as today, without the rivals it didn't accept.
    These sync wherever the input does, as the next layer reads them.
 3. **The consensus ntwk**: the quorum rule's accepts. An accept's parents are exactly the member accepts that make
    the threshold, so it proves itself, and any node that has those can compute it. It need sync only to a reader that
@@ -53,6 +53,35 @@ three nodes on one Mac, 2 of 3, to be distributed later.
 
 Two nodes may have got a different two of three first, so consensus ntwks are compared by the events they accept,
 not by id.
+
+The consensus ntwk's genesis is an accepting one, with `rules quorum 1 of <the app's rules>`. Each of its accepts
+names the event, but doesn't have it as a parent, which tells the two kinds apart:
+
+```
+evt 1
+ntwk <that genesis>
+author <the node's key>
+parent <a member's accept>       as many as the threshold, and nothing else
+body <len>
+kind accept
+event <the event it accepts>
+```
+
+Members run the same version of the app's rules: another version's output is another ntwk, and isn't counted.
+
+## The library
+
+`quorum/` is the rule, a library beside the core as `accepting/` is. `src/` is a crate that does no I/O, and `package/`
+is `ntwk-quorum.wasm`, which goes in an actor beside ntwk-client:
+
+```
+ntwk:quorum/rule.named(body)               the members and the threshold a genesis names
+ntwk:quorum/rule.outputs(input, rules)     the members' accepting ntwks: sync these with the input
+ntwk:quorum/rule.final(input, rules)       what's final and wasn't answered yet
+ntwk:quorum/rule.write(input, rules)       write the consensus ntwk; answers its id
+```
+
+Which of two rivals to accept is the app's rules' to say, with `ntwk:accepting/output.accepted`.
 
 ## What it costs
 
