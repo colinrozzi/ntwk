@@ -1,4 +1,4 @@
-//! The events of an accepting ntwk (../README.md). What a package writes to a node is tested in ../../quorum/host.
+//! The events of an accepting ntwk (../README.md). What a package writes to a node is tested in ../../quorum/tests/runtime.
 
 use ntwk_accepting::{accept, accepted, accepting, accepting_of};
 use ntwk_event::{encode, parse};

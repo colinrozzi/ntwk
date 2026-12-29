@@ -6,7 +6,7 @@
 //!
 //! What it keeps, under its filesystem root: `names`, a line per chat, `<name> <genesis id>`.
 //!
-//! The event bodies it writes (conventions, not the core: docs/CORE.md 3.1):
+//! The event bodies it writes (conventions, not the core):
 //!
 //! ```text
 //! kind chat            a genesis: a new chat

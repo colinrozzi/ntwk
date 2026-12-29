@@ -1,5 +1,5 @@
-//! ntwk-accepting writing an accepting ntwk (../../../accepting/README.md) to a node, on a real Theater runtime.
-//! The events' format is tested in ../../../accepting/tests.
+//! ntwk-accepting writing an accepting ntwk (../../../../accepting/README.md) to a node, on a real Theater runtime.
+//! The events' format is tested in ../../../../accepting/tests.
 
 mod host;
 

@@ -1,6 +1,6 @@
-//! ntwk's node (docs/CORE.md 3.8): a store of signed events that tells its clients when it grows.
+//! ntwk's node: a store of signed events that tells its clients when it grows.
 //!
-//! It checks what the event alone shows (docs/proposals/NTWKS.md) and keeps it: the text is an
+//! It checks what the event alone shows (docs/EVENTS.md) and keeps it: the text is an
 //! event's one encoding (event/), its id is the hash of the text, its signature is its author's over
 //! `evt-sig <id>`. It doesn't ask for the parents, or the genesis: whether they exist is the
 //! reader's to find out. It reads only an event's core (`ntwk`, `author`, `parent`s), never its
@@ -13,7 +13,7 @@
 //!
 //!   key           the name of the node's own key, which the keys handler holds (docs/NODE-KEYS.md)
 //!
-//! The log is read back into memory at start. Grants (docs/CORE.md 7, question 6) aren't here yet:
+//! The log is read back into memory at start. Grants aren't here yet:
 //! every caller may do everything.
 
 #![no_std]

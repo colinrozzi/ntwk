@@ -1,12 +1,12 @@
-// ntwk's core interface: the node (docs/CORE.md 3.8): a store of signed events that tells its
+// ntwk's core interface: the node: a store of signed events that tells its
 // clients when it grows:
 //
 //   ntwk-node      what the node exports: every app, and every app that syncs, calls these
 //
 // The node reads only an event's core (ntwk, author, parents) and checks its encoding, id and
-// signature, from the event alone (docs/proposals/NTWKS.md). It never reads a body, or asks for an
+// signature, from the event alone (docs/EVENTS.md). It never reads a body, or asks for an
 // event's parents. Who may touch which ntwk is the node's grants, per calling actor
-// (docs/CORE.md 7, question 6); a call outside them answers not-granted.
+// (not built yet: node/README.md); a call outside them answers not-granted.
 
 interface ntwk-types {
     @package: string = "ntwk:core"

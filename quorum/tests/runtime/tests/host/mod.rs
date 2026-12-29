@@ -47,7 +47,7 @@ pub async fn start(root: &Path) -> ActorHandle {
     let keys = HandlerConfig::new("keys", BTreeMap::from([("keys", ["ntwk-me", "ntwk-node-*"])]));
     let node = vec![HandlerConfig::unit("self"), HandlerConfig::new("filesystem", fs), HandlerConfig::unit("message-server"), keys.clone()];
     let mut ids = Vec::new();
-    for (name, wasm_bytes, handlers) in [("ntwk-node", wasm("../../build/ntwk-node.wasm"), node), ("app", wasm("actor/target/app.wasm"), vec![HandlerConfig::unit("rpc"), keys])] {
+    for (name, wasm_bytes, handlers) in [("ntwk-node", wasm("../../../build/ntwk-node.wasm"), node), ("app", wasm("actor/target/app.wasm"), vec![HandlerConfig::unit("rpc"), keys])] {
         let manifest = ManifestConfig {
             name: name.into(),
             version: "0.1.0".into(),
