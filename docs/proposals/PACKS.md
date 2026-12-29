@@ -1,23 +1,23 @@
-# Packages
+# Packs
 
-How a Wisp module or an actor package gets from its author to whoever runs it: a release is an event in
+How a Wisp module or an actor pack gets from its author to whoever runs it: a release is an event in
 a ntwk, and the bytes follow by hash (ticket t-30076e12b91d). Nothing here is built. That distribution is
 a ntwk is Colin's (2026-12-27); the rest is proposed. Native programs stay with the installer.
 
 ## The decision
 
-**A packages ntwk's creator says who may release each package.** Its genesis names it, and three more
+**A packs ntwk's creator says who may release each pack.** Its genesis names it, and three more
 kinds of event count in it (an `<id>` and a `<key>` are as in [NTWKS.md](NTWKS.md)):
 
 | event | written by | body |
 |---|---|---|
-| `publisher` | the creator | `package <name>`, `key <key>`: this key may release this package |
+| `publisher` | the creator | `pack <name>`, `key <key>`: this key may release this pack |
 | `remove` | the creator | the same: it no longer may |
-| `release` | the creator, or a publisher of that package | below |
+| `release` | the creator, or a publisher of that pack | below |
 
 **Why:** "the first to use a name owns it" needs to know who was first, and a ntwk has no such order: two
 nodes could each see a different first. With one key handing out names, no agreement is needed. Whoever
-wants to hand out names themselves starts a packages ntwk of their own. A machine follows one.
+wants to hand out names themselves starts a packs ntwk of their own. A machine follows one.
 
 A release is judged as tickets judges what a member writes: by what its author had seen, the events it
 descends from.
@@ -26,7 +26,7 @@ descends from.
 
 ```
 kind release
-package counter
+pack counter
 version 1.2.0
 type actor
 hash sha256:<of the wasm>
@@ -44,42 +44,44 @@ type = "rpc"
   session's grants.
 - **`version`** is a name, not a number: nothing compares two. There's no "latest", because what that loads
   would depend on what a node has synced so far.
-- **A version is released once.** A release that follows an accepted one of the same package and version
+- **A version is released once.** A release that follows an accepted one of the same pack and version
   doesn't count. Two made without seeing each other both do, and if they differ in hash or manifest, loading
   that version is an error that lists them.
 
 ## The bytes
 
 They aren't events. A node refuses an event over 1 MiB, and `tickets-core.wasm` is already larger. Every
-node also keeps every event for good, while bytes are wanted only where the package is loaded.
+node also keeps every event for good, while bytes are wanted only where the pack is loaded.
 
-So a packages app, with a node like any app's, syncs the releases, and fetches bytes when asked for them:
-it asks the peers it syncs that ntwk with for a hash, and any that has the bytes sends them, in pieces. It
-hashes what arrives, drops it and asks another peer if it's wrong, and otherwise keeps it in Theater's
-content store, which names content by the same `sha256:`. Peers needn't be trusted, and what was fetched once
-loads with no peer up. Until someone has fetched a release, only its author's node has the bytes.
+So the app, [pack-registry](https://github.com/colinrozzi/pack-registry), with a node like any app's, syncs
+the releases, and fetches bytes when asked for them: it asks the peers it syncs that ntwk with for a hash,
+and any that has the bytes sends them, in pieces. It hashes what arrives, and drops it and asks another peer
+if it's wrong. Otherwise it keeps the bytes in its own folder, named by hash, and hands them to Theater when
+spawning. Peers needn't be trusted, and what was fetched once loads with no peer up. Until someone has
+fetched a release, only its author's node has the bytes.
 
 ## Loading
 
-A package is named in one of two ways:
+A pack is named in one of two ways:
 
-- `pkg:counter@1.2.0`: the accepted release of that version, and so its hash and manifest.
-- `pkg:sha256:<hex>`: those bytes, whoever released them. The hash is all the proof needed.
+- `pack:counter@1.2.0`: the accepted release of that version, and so its hash and manifest.
+- `pack:sha256:<hex>`: those bytes, whoever released them. The hash is all the proof needed.
 
-**From the REPL**, both work by calling the packages actor, so a session that may not call it can't load from it:
+**From the REPL**, both work by calling the pack-registry actor, so a session that may not call it can't
+load from it:
 
 ```lisp
-(require list "pkg:list@1.0.0")        ; or "pkg:sha256:..."
-(spawn-actor "pkg:counter@1.2.0")      ; with the release's manifest
-(spawn-actor manifest)                 ; yours, whose package = "pkg:sha256:..."
+(require list "pack:list@1.0.0")       ; or "pack:sha256:..."
+(spawn-actor "pack:counter@1.2.0")     ; with the release's manifest
+(spawn-actor manifest)                 ; yours, whose package = "pack:sha256:..."
 ```
 
 A bare hash says nothing about grants, so the last form takes a manifest. `spawn-actor` hands Theater the
-manifest and the bytes, which it takes today, so the runtime needn't know about packages.
+manifest and the bytes, which it takes today, so the runtime needn't know about packs.
 
-**From keeper**, `package` and `spawns` in its list take the same names. The keeper has the packages app built
-in, and gets everything on the list through it before it starts the apps, so its runtime still spawns only
-what's on the list. A spawned package goes by its release's name, as it goes by its file's name now.
+**From keeper**, `package` and `spawns` in its list take the same names. The keeper has the pack-registry app
+built in, and gets everything on the list through it before it starts the apps, so its runtime still spawns only
+what's on the list. A spawned pack goes by its release's name, as it goes by its file's name now.
 
 **Grants:** naming a version accepts the grants its release asks for, and a release can't change once it's
 signed. An entry in keeper's list that gives handlers of its own is granted those instead. Either way,
@@ -89,5 +91,5 @@ Theater lets no actor grant more than it has.
 
 `remove` stops an honest publisher. One whose key was stolen can sign a release that doesn't follow the
 removal, and it counts. If it's of a version that exists, that version becomes an error, but a node that
-hasn't got the real release yet loads the false one. `pkg:sha256:` isn't affected. Refusing such a release
+hasn't got the real release yet loads the false one. `pack:sha256:` isn't affected. Refusing such a release
 takes nodes that agree the removal counts and it doesn't: a job for a quorum rule (ticket t-0b8bcf).
