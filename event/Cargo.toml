@@ -2,7 +2,7 @@
 name = "ntwk-event"
 version = "0.1.0"
 edition = "2021"
-description = "The event of a ntwk: its one encoding, its id, and what its author signs (docs/proposals/NTWKS.md)"
+description = "The event of a ntwk: its one encoding, its id, and what its author signs (docs/EVENTS.md)"
 
 [workspace]
 

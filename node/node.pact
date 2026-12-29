@@ -1,7 +1,7 @@
 // ntwk-node as this actor implements it: the types of pact/ntwk-types.pact and the exports of
 // pact/ntwk-node.pact, in the world form pack_types! reads, with the host interfaces it imports.
 // One change from pact/: watch names its watcher, and the node tells it by message, not by rpc
-// (a watcher calling admit while the node called it back would deadlock): docs/CORE.md 3.8.
+// (a watcher calling admit while the node called it back would deadlock).
 
 record signed-event {
     sig: list<u8>,

@@ -1,7 +1,7 @@
 // ntwk-client: what every app does with its node, as a package to link into an actor. It talks to
 // the node over rpc and signs with the actor's keys, so the actor needs the rpc and keys handlers.
 
-// an event (../docs/proposals/NTWKS.md) as an app reads it: the core lines, and the body. An id is
+// an event (../docs/EVENTS.md) as an app reads it: the core lines, and the body. An id is
 // `sha256:` and 64 hex, an author `ed25519:` and 64 hex
 record event {
     id: string,

@@ -1,5 +1,5 @@
 //! The ntwk-causal package as an actor of its own on a real Theater runtime: that its values cross
-//! as causal.pact says. What it answers, and why, is tested in ../tests.
+//! as causal.pact says. What it answers, and why, is tested in ../causal.rs.
 //!
 //! Build it first: `cd causal/package && cargo build --release --target wasm32-unknown-unknown`.
 
@@ -19,7 +19,7 @@ use tokio::time::timeout;
 const WAIT: Duration = Duration::from_secs(10);
 
 async fn start() -> ActorHandle {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../package/target/wasm32-unknown-unknown/release/ntwk_causal_package.wasm");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../package/target/wasm32-unknown-unknown/release/ntwk_causal_package.wasm");
     let wasm_bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}; build the package first"));
     let (tx, rx) = mpsc::unbounded_channel::<TheaterCommand>();
     let tx_rt = tx.clone();

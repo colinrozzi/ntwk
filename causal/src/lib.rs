@@ -1,7 +1,7 @@
 //! Causal delivery: hands an app the events of one ntwk, each once all its parents in that ntwk have
 //! been delivered, so the app needn't cope with events that arrive before their parents.
 //!
-//! A node takes an event without its parents (docs/proposals/NTWKS.md), so whether they're here is
+//! A node takes an event without its parents (docs/EVENTS.md), so whether they're here is
 //! the reader's to know. [`Causal`] knows it for one ntwk. It's given events as they come, in any
 //! order and more than once, and answers what can be delivered. It reads no bodies and does no I/O:
 //! an [`Event`] here is an id, a ntwk and parents, which is also what a node's watch says of one, and

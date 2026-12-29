@@ -1,4 +1,4 @@
-//! Every rule of the event's encoding in docs/proposals/NTWKS.md, each with what it refuses. Texts
+//! Every rule of the event's encoding in docs/EVENTS.md, each with what it refuses. Texts
 //! are written out by hand here, not by `encode`, so the two check each other.
 
 use ntwk_event::{encode, id_of, is_id, key_bytes, parse, to_sign, Refused};

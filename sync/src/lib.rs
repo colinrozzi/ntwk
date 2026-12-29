@@ -1,4 +1,4 @@
-//! ntwk's sync protocol, as a library an app drives (docs/CORE.md 5).
+//! ntwk's sync protocol, as a library an app drives.
 //!
 //! Syncing is a role an app plays: the app knows what its state machines mean (which belong
 //! together, who may have them, what to fetch now and what later), so it decides what to sync and
@@ -37,6 +37,10 @@
 //!    Each side answers a list with the events the other lacks, and asks for the ones it lacks.
 //! 4. **push**: the app tells it of each event its node stores ([`Sync::stored`]), and it goes at
 //!    once to every peer one of its scopes is active with (not back to the one it came from).
+//!
+//! Both sides must agree on what belongs in a scope: an event one keeps and the other refuses is
+//! offered again at every reconcile. A peer can't forge an event, only withhold one: the defence is
+//! a second peer.
 //!
 //! Frames: `<len>\n<payload>`, the payload a word and its arguments:
 //!

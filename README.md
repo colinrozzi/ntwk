@@ -1,6 +1,6 @@
 # ntwk
 
-A network of signed events, grouped into state machines, and the node that keeps them.
+Networks of signed events, called ntwks, and the node that keeps them.
 
 **[PRINCIPLES.md](PRINCIPLES.md)** holds the decisions that shape this project, with the reason for each. Read it before changing how things work.
 
@@ -8,19 +8,21 @@ The core is small on purpose. A **node** is a store: it checks what an event alo
 encoding, id and signature), keeps it, and tells its clients each time it stores one. Everything else is outside it:
 
 - **apps** read the events and compute the state themselves;
-- **syncers** move a state machine's events between nodes: a role an app plays with the sync
+- **syncers** move a ntwk's events between nodes: a role an app plays with the sync
   library (`sync/`), or the default syncer (`syncer/`) for a node no app syncs.
 
 An event's core is its `ntwk` (named by its genesis's id), its `author` and its `parent`s; everything
 else is in its body. Order comes from ancestry alone, never arrival. The format, and why it's that
-way, is in [docs/proposals/NTWKS.md](docs/proposals/NTWKS.md); `event/` reads and writes it. The node
+way, is in [docs/EVENTS.md](docs/EVENTS.md); `event/` reads and writes it. The node
 doesn't wait for an event's parents, so a reader has to be ready for ones it doesn't hold: `causal/`
 hands an app events only once their parents have been delivered.
 
-The code still says "state machine" (`sm`) outside the node, for what is now a ntwk.
+Outside the node, the code still says "state machine" (`sm`) for a ntwk.
 
-ntwk is the next shape of colinrozzi/field and field-node, which keep running the network meanwhile.
-So far: the node, the sync library and default syncer, and `ntwk`, which runs a node and debugs it.
+What a state machine accepts of a ntwk is a ntwk too, derived from it: `accepting/` writes those, and
+`quorum/` the ones that need consensus.
+
+ntwk grew out of colinrozzi/field and field-node.
 
 ## Try it
 
@@ -41,7 +43,8 @@ runtime (ntwk-host) with the node and the cli actor, which signs with your key, 
 every other command hands its words to the cli actor through `up`'s socket. Everything lives in
 `$NTWK_HOME`, or `~/.local/share/ntwk`.
 
-Apps live in their own repos and bring their own node through ntwk-host: ntwk-chat is the first.
+Apps live in their own repos and bring their own node through ntwk-host: ntwk-tickets, ntwk-agents,
+ntwk-chat and pack-registry.
 
 ## Building
 
@@ -64,6 +67,9 @@ The two builds' wasms do the same but aren't the same bytes: cargo hashes the ab
 dependency into its symbols, which reorders functions. `nix build` compiles from store paths, so its
 own output is the same each time.
 
+Tests that run on a Theater runtime are a crate of their own, in `<lib>/tests/runtime/`, so a library's
+other tests build without Theater. They need `./build.sh` first.
+
 ### With a local Theater
 
 To change Theater and ntwk together, with Theater checked out at `../theater`:
@@ -79,11 +85,11 @@ Cargo.locks without Theater's revision: don't commit them (`off` puts the commit
 use `./build.sh`, not `nix build`, which can't see `../theater`. Cargo warns of patches a crate has
 no use for; that's fine.
 
-## Packages
+## Packs
 
-The parts an app reuses are packr packages: wasm with a typed (pact) surface that `tools/compose.py`
+The parts an app reuses are packs, which packr builds: wasm with a typed (pact) surface that `tools/compose.py`
 links into an actor, each keeping its own memory. An actor is an *entry* (which owns the actor's
-exports, so Theater's callbacks: connections, messages) composed with the packages it's made of.
+exports, so Theater's callbacks: connections, messages) composed with the packs it's made of.
 `./build.sh` puts them in `build/`:
 
 - `ntwk-sync.wasm` (sync/package): the sync protocol. Exports `ntwk:sync/protocol`; imports
@@ -91,13 +97,13 @@ exports, so Theater's callbacks: connections, messages) composed with the packag
 - `ntwk-causal.wasm` (causal/package): causal delivery. An app gives it a ntwk's events as they come,
   and gets each back once all its parents in that ntwk have been, in an order every node agrees on
   (by depth, then id). It knows the heads, and what waits for which missing parents. Exports
-  `ntwk:causal/delivery`; imports nothing. `causal/` is the same as a crate, for a package that would
+  `ntwk:causal/delivery`; imports nothing. `causal/` is the same as a crate, for a pack that would
   rather have it inside: see `causal/src/lib.rs`, also for parents in other ntwks.
 - `ntwk-client.wasm` (client/): an app's client of its node: read events, and what a watch notification tells of;
   write, sign and admit events; watch. Needs the rpc and keys handlers.
 - `ntwk-syncer.wasm`: the default syncer, composed: `syncer/actor` + ntwk-sync + ntwk-client.
 
-And libraries beside the core, for apps that want them. Each is a crate that does no I/O, and in `package/` a package
+And libraries beside the core, for apps that want them. Each is a crate that does no I/O, and in `package/` a pack
 that works through ntwk-client, so an actor has that one too:
 
 - `ntwk-accepting.wasm` (accepting/): writes what a state machine accepts, as a ntwk
@@ -109,8 +115,8 @@ that works through ntwk-client, so an actor has that one too:
 tools/compose.py -o my-actor.wasm my-entry.wasm build/ntwk-sync.wasm build/ntwk-client.wasm
 ```
 
-Each import one package makes that another exports is linked (an import names a whole interface,
-so declare all of an interface you import, as its package's .pact does); the rest stay host
+Each import one pack makes that another exports is linked (an import names a whole interface,
+so declare all of an interface you import, as its pack's .pact does); the rest stay host
 imports. Needs `packr` 0.26 and binaryen's `wasm-merge`: both are in the dev shell, and
 `nix run github:colinrozzi/ntwk#ntwk-compose -- -o ...` brings its own.
 
@@ -156,34 +162,34 @@ and check that Cargo.lock and flake.lock pin the same ntwk.
 
 ## Syncing
 
-Syncing is a role an app plays: the app knows what its state machines mean (which belong
+Syncing is a role an app plays: the app knows what its ntwks mean (which belong
 together, who may have them, what to fetch now and what later), so it decides what to sync and
 with whom. The protocol itself is a library, `sync/` (ntwk-sync): no I/O, bytes in and bytes out,
 so the same crate runs in an actor and in plain tests. The app owns its connections and plugs in
 its node and its policy (the `App` trait); the library does the handshake, reconciliation and push,
 the same for every app, so any two nodes can sync what their apps both allow. What it syncs are
-*scopes*: sets of events the app names, one state machine or a project and all its tickets,
-reconciled as one set. Peers sync a scope when both name it the same, so a ntwk's scope is its id's
-64 hex, without the `sha256:`, in every app.
+*scopes*: sets of events the app names, one ntwk or several, reconciled as one set. Peers sync a
+scope when both name it the same, so a ntwk's scope is its id's 64 hex, without the `sha256:`, in
+every app.
 
-`syncer/` is the default syncer: the library in an actor of its own, each scope one state machine,
+`syncer/` is the default syncer: the library in an actor of its own, each scope one ntwk,
 for a host that wants its node synced without an app doing it (`ntwk up` starts one). It
-syncs per state machine: two syncers prove their keys to each other, each names the machines it
-syncs and may serve to the other's key, and for each machine both named they reconcile (the sum
+syncs per ntwk: two syncers prove their keys to each other, each names the ntwks it
+syncs and may serve to the other's key, and for each ntwk both named they reconcile (the sum
 and count of its ids under a hex prefix, split 16 ways until a range holds 32 or fewer, then the
-ids themselves) and push each new event from then on. Nothing of any other machine is offered,
+ids themselves) and push each new event from then on. Nothing of any other ntwk is offered,
 fetched or accepted on that connection. See `sync/src/lib.rs`.
 
 Each node has a key of its own, which it proves itself with, and its person vouches for it with a
 signed event ([docs/NODE-KEYS.md](docs/NODE-KEYS.md)). Your key is in one folder on a machine
 (`$NTWK_KEYS`, or `~/.local/share/ntwk/keys`), so every node there is yours.
 
-What a machine syncs with is up to its owner: `sync(sm, keys)` syncs it with my own nodes and with
+What a ntwk syncs with is up to the node's owner: `sync(sm, keys)` syncs it with my own nodes and with
 the nodes of the people with those keys. `ntwk up` syncs everything with my own (`everything`),
-taking up any machine they have. Each lists its address in `$NTWK_PEERS` (`~/.local/share/ntwk/peers`) and
+taking up any ntwk they have. Each lists its address in `$NTWK_PEERS` (`~/.local/share/ntwk/peers`) and
 connects to every other one there: two `ntwk up`s in different homes find each other with no
-setup. Someone else's node: `ntwk peer <host:port>`, and `ntwk sync <sm> <their key>` on each
+setup. Someone else's node: `ntwk peer <host:port>`, and `ntwk sync <ntwk> <their key>` on each
 side (`ntwk sync` shows yours on its `key` line).
 
 Not yet: unsubscribing a live connection; encryption; binding the handshake to the connection;
-learning of a machine before syncing it (an invite); withdrawing a vouch.
+learning of a ntwk before syncing it (an invite); withdrawing a vouch.

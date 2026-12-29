@@ -2,7 +2,7 @@
 name = "ntwk-node"
 version = "0.1.0"
 edition = "2021"
-description = "ntwk's node: a store of signed events that tells its clients when it grows (docs/CORE.md 3.8)"
+description = "ntwk's node: a store of signed events that tells its clients when it grows"
 
 [workspace]
 

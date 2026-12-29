@@ -73,7 +73,7 @@
           name = "ntwk-node";
           dir = ./node;
           # not its docs and tests
-          files = lib.fileset.union event (lib.fileset.difference ./node (lib.fileset.unions [ ./node/README.md ./node/host ]));
+          files = lib.fileset.union event (lib.fileset.difference ./node (lib.fileset.unions [ ./node/README.md ./node/tests ]));
           lib-name = "ntwk_node";
         };
         ntwk-sync = wasm {
@@ -86,7 +86,7 @@
           name = "ntwk-causal";
           dir = ./causal/package;
           # the library and the package, not their tests
-          files = lib.fileset.difference ./causal (lib.fileset.unions [ ./causal/tests ./causal/host ]);
+          files = lib.fileset.difference ./causal ./causal/tests;
           lib-name = "ntwk_causal_package";
         };
         ntwk-client = wasm {
@@ -134,7 +134,7 @@
           '';
         };
 
-        # What build.sh needs, and the host crates' tests
+        # What build.sh needs, and the tests
         devShells.default = pkgs.mkShell {
           packages = [ packr ] ++ (with pkgs; [
             cargo

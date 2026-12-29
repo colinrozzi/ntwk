@@ -27,7 +27,7 @@ use tokio::time::timeout;
 const WAIT: Duration = Duration::from_secs(10);
 
 fn wasm() -> Vec<u8> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../target/wasm32-unknown-unknown/release/ntwk_node.wasm");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/wasm32-unknown-unknown/release/ntwk_node.wasm");
     std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}; build the node first"))
 }
 

@@ -1,13 +1,14 @@
 # Packs
 
 How a Wisp module or an actor pack gets from its author to whoever runs it: a release is an event in
-a ntwk, and the bytes follow by hash (ticket t-30076e12b91d). Nothing here is built. That distribution is
-a ntwk is Colin's (2026-12-27); the rest is proposed. Native programs stay with the installer.
+a ntwk, and the bytes follow by hash (ticket t-30076e12b91d). Releases, tags and fetching are built, in
+[pack-registry](https://github.com/colinrozzi/pack-registry); loading from the REPL and from keeper isn't. That
+distribution is a ntwk is Colin's (2026-12-27); the rest is proposed. Native programs stay with the installer.
 
 ## The decision
 
 **A packs ntwk's creator says who may release each pack.** Its genesis names it, and four more
-kinds of event count in it (an `<id>` and a `<key>` are as in [NTWKS.md](NTWKS.md)):
+kinds of event count in it (an `<id>` and a `<key>` are as in [EVENTS.md](../EVENTS.md)):
 
 | event | written by | body |
 |---|---|---|
@@ -60,7 +61,7 @@ of the member nodes that the packs ntwk's genesis names ([QUORUM.md](QUORUM.md))
 They aren't events. A node refuses an event over 1 MiB, and `tickets-core.wasm` is already larger. Every
 node also keeps every event for good, while bytes are wanted only where the pack is loaded.
 
-So the app, [pack-registry](https://github.com/colinrozzi/pack-registry), with a node like any app's, syncs
+So the app, pack-registry, with a node like any app's, syncs
 the releases, and fetches bytes when asked for them: it asks the peers it syncs that ntwk with for a hash,
 and any that has the bytes sends them, in pieces. It hashes what arrives, and drops it and asks another peer
 if it's wrong. Otherwise it keeps the bytes in its own folder, named by hash, and hands them to Theater when

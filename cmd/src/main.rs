@@ -1,6 +1,6 @@
 //! `ntwk`: run a node and its first app, and use it from a terminal.
 //!
-//! `ntwk up` hosts a Theater runtime with two actors: the node (docs/CORE.md 3.8) and the cli app.
+//! `ntwk up` hosts a Theater runtime with two actors: the node and the cli app.
 //! Only actors talk to the node. Every other command is a thin client: it hands its words to the
 //! cli app through `up`'s socket and prints what comes back.
 //!

@@ -1,10 +1,16 @@
 # node
 
-ntwk's node (docs/CORE.md 3.8), a Theater actor in Rust. It checks what an event alone
-shows ([docs/proposals/NTWKS.md](../docs/proposals/NTWKS.md): its text is an event's one encoding,
+ntwk's node, a Theater actor in Rust. It checks what an event alone
+shows ([docs/EVENTS.md](../docs/EVENTS.md): its text is an event's one encoding,
 and its author signed `evt-sig <id>`, the id being the hash of the text) and stores it, and tells its
 watchers: one message when there's news, which they ask for with `news`, not one per event. It
 reads an event's core, never its body, and doesn't ask for its parents or its genesis.
+
+Each stored event gets the next position in the node's log. `list`, `watch` and `news` go on from one, so
+a watcher that restarts misses nothing. Positions are this node's own: they don't order events.
+
+Watchers are told by message, not by a call: one that admitted an event while the node was calling it
+would deadlock, each waiting on the other.
 
 It refuses an event as `malformed` (not an event in any version), `unknown` (a version or an
 algorithm it doesn't know: a newer node may take it), `bad-signature` or `too-large` (over 1 MiB).
@@ -12,7 +18,7 @@ algorithm it doesn't know: a newer node may take it), `bad-signature` or `too-la
 ```
 src/lib.rs     the actor: admit, get, has, list, watch, news, unwatch, head, key
 node.pact      its types and exports, and the host interfaces it imports
-host/          tests that run it on a real Theater runtime
+tests/runtime/ tests that run it on a real Theater runtime, a crate of their own
 ../event/      the event: its encoding and every check on it, with their tests
 ```
 
@@ -31,11 +37,12 @@ In the repo's dev shell (`nix develop`):
 
 ```sh
 cargo build --release --target wasm32-unknown-unknown
-cd host && cargo test
+cd tests/runtime && cargo test
 ```
 
 ## Not yet
 
-- Grants: every caller may do everything (docs/CORE.md 7, question 6).
+- Grants: every caller may do everything. An app or syncer should reach only the ntwks it was
+  granted; who says which is open.
 - Typed errors reach a host caller as their debug text: Theater's host call path turns an export's
   `err` into a string.

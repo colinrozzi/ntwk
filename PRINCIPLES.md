@@ -2,8 +2,7 @@
 
 The decisions that shape ntwk, with the reason for each, so they don't have to be found
 again. Judge a change by these. When a change makes a new decision of this kind, add it
-here in the same PR. The full design, and the reasoning at length, is in
-[docs/CORE.md](docs/CORE.md); this file is the short list.
+here in the same PR.
 
 Each one says what was decided, why, what it means in practice, and where it was decided.
 
@@ -13,12 +12,12 @@ A node checks an event's encoding, id and signature, stores it, and tells whoeve
 never reads an event's body, computes state, or decides what to sync.
 
 **Why:** a core small enough to hold in your head. field-node grew entries, gates, doors,
-forwarders and scope indexes, and running one meant meeting all of them (CORE.md 1).
+forwarders and scope indexes, and running one meant meeting all of them.
 
 **So:** anything that depends on what an event *means* belongs in an app, never in the
 node. Only actors inside Theater talk to a node.
 
-*Decided 2026-12-20 and 2026-12-21 (CORE.md 3.3, 3.8).*
+*Decided 2026-12-20 and 2026-12-21.*
 
 ## The core is what every participant must agree on
 
@@ -59,7 +58,7 @@ events and nothing derived from them.
 what Theater does with an actor's state: the log is the record, and state is rebuilt from
 it.
 
-*Decided 2026-12-20 (CORE.md 3).*
+*Decided 2026-12-20.*
 
 ## Order comes from ancestry alone
 
@@ -73,14 +72,14 @@ be agreed on.
 **So:** a rule may depend on an event's past (its ancestors), never on when it arrived.
 Consensus is opt-in, for the state machines that need it.
 
-*Decided 2026-12-20 (CORE.md 3.4, 3.6).*
+*Decided 2026-12-20.*
 
 ## A state machine is named by its genesis
 
 A state machine's id is its genesis event's id. The genesis says what the state machine is,
 including how it syncs.
 
-*Decided 2026-12-20 (CORE.md 3.2, 5.1).*
+*Decided 2026-12-20.*
 
 ## Syncing is a role apps play
 
@@ -95,7 +94,7 @@ to cover them all was rejected: it's the argument *against* a central syncer.
 **So:** when one state machine needs a different kind of sync, it gets its own syncer, not
 a new option in the default one.
 
-*Decided 2026-12-22 (CORE.md 5.1).*
+*Decided 2026-12-22.*
 
 ## A ntwk's scope is its id's bare hex
 
@@ -213,7 +212,7 @@ something only the application knows.
 
 The event and the node are built this way (ticket t-0ac5a07afa05). The rest of the code, and the
 principles above, still say "state machine" for both.
-[docs/proposals/NTWKS.md](docs/proposals/NTWKS.md) has the event's format, and why.
+[docs/EVENTS.md](docs/EVENTS.md) has the event's format, and why.
 
 *Decided 2026-12-26 (ticket t-4878dc0f06ad).*
 

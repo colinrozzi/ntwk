@@ -1,6 +1,6 @@
-//! ntwk-quorum (../../../docs/proposals/QUORUM.md) over a node's store, on a real Theater runtime. The node is
+//! ntwk-quorum (../../../../docs/proposals/QUORUM.md) over a node's store, on a real Theater runtime. The node is
 //! one of three members, 2 of 3; the other two's accepts are written here, as if they had synced. The rule itself,
-//! in every order, is tested in ../../tests.
+//! in every order, is tested in ../../quorum.rs.
 
 mod host;
 

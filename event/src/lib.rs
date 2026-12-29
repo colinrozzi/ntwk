@@ -1,4 +1,4 @@
-//! The event of a ntwk, and its one encoding (docs/proposals/NTWKS.md):
+//! The event of a ntwk, and its one encoding (docs/EVENTS.md):
 //!
 //! ```text
 //! evt 1                      what it is, and its format's version
