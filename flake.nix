@@ -67,6 +67,7 @@
 
         # the crate all of them read and write events with
         event = lib.fileset.unions [ ./event/Cargo.toml ./event/src ];
+        accepting = lib.fileset.unions [ ./accepting/Cargo.toml ./accepting/src ];
 
         ntwk-node = wasm {
           name = "ntwk-node";
@@ -91,9 +92,21 @@
         ntwk-client = wasm {
           name = "ntwk-client";
           dir = ./client;
-          # not its tests
-          files = lib.fileset.union event (lib.fileset.difference ./client ./client/host);
+          files = lib.fileset.union event ./client;
           lib-name = "ntwk_client";
+        };
+        # libraries: what an app may use, and needn't, to interoperate
+        ntwk-accepting = wasm {
+          name = "ntwk-accepting";
+          dir = ./accepting/package;
+          files = lib.fileset.unions [ event accepting ./accepting/package ];
+          lib-name = "ntwk_accepting_package";
+        };
+        ntwk-quorum = wasm {
+          name = "ntwk-quorum";
+          dir = ./quorum/package;
+          files = lib.fileset.unions [ event accepting ./quorum/Cargo.toml ./quorum/src ./quorum/package ];
+          lib-name = "ntwk_quorum_package";
         };
         # the default syncer's entry, before composing: its name is the crate's, as compose.py puts
         # component names in the actor
@@ -112,12 +125,12 @@
       in
       {
         packages = {
-          inherit packr ntwk-compose ntwk-node ntwk-sync ntwk-causal ntwk-client ntwk-syncer;
+          inherit packr ntwk-compose ntwk-node ntwk-sync ntwk-causal ntwk-client ntwk-accepting ntwk-quorum ntwk-syncer;
 
           # all of build/*.wasm in one folder
           default = pkgs.runCommand "ntwk" { } ''
             mkdir $out
-            cp ${ntwk-node}/*.wasm ${ntwk-sync}/*.wasm ${ntwk-causal}/*.wasm ${ntwk-client}/*.wasm ${ntwk-syncer}/*.wasm $out
+            cp ${ntwk-node}/*.wasm ${ntwk-sync}/*.wasm ${ntwk-causal}/*.wasm ${ntwk-client}/*.wasm ${ntwk-accepting}/*.wasm ${ntwk-quorum}/*.wasm ${ntwk-syncer}/*.wasm $out
           '';
         };
 

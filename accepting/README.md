@@ -1,5 +1,9 @@
 # Accepting ntwks
 
+ntwk-accepting is a library beside ntwk's core, not a part of it ([PRINCIPLES.md](../PRINCIPLES.md), "the core is what
+every participant must agree on"). `src/` is the format, as a crate that does no I/O. `package/` is
+`ntwk-accepting.wasm`, which writes it to a node through ntwk-client.
+
 A state machine that accepts events of a ntwk writes which ones, as a ntwk of its own (tickets
 t-adc6a01ef41f and t-59472b; the principle is in [PRINCIPLES.md](../PRINCIPLES.md)).
 
@@ -44,7 +48,7 @@ shape of the input's valid part.
 - **Rejected events aren't mentioned.** One that isn't accepted was rejected, or waits for a parent, or
   hasn't reached this node.
 
-`ntwk_event` reads and writes these (`event/src/accept.rs`).
+`ntwk_accepting` reads and writes these (`src/`).
 
 ## Who writes one
 
@@ -53,7 +57,7 @@ pure, so none of them knows better than another, and choosing one to write for a
 to agree on something. And a reader of any node finds the output beside the input.
 
 **It's signed with the node's key**, and the node's person vouches for that key
-([NODE-KEYS.md](NODE-KEYS.md)), so a reader can tell whose word it is.
+([NODE-KEYS.md](../docs/NODE-KEYS.md)), so a reader can tell whose word it is.
 
 **Two nodes' accepts of one event are two events**, by two authors, in two ntwks. They name the same event
 and the same rules, and their parents accept the same events. So outputs are compared by the events they
@@ -70,19 +74,28 @@ output needs no saved state and no migration: an app works out all of it each ti
 what isn't there. That's how a store from before this gets its output, and how one that was cut short is
 completed.
 
-**It needn't be synced.** Every node that has the input and the rules writes the same of it. Sending it to a
-reader without the rules is an app's choice, like any sync.
+**Unless events compete.** Where two can't both win, a node accepts the one it has first, and that follows from
+no event ([docs/proposals/QUORUM.md](../docs/proposals/QUORUM.md)). So such rules ask what their node accepted before
+(`output.accepted`) and keep to it, and two nodes' accepts can differ in this: which of two rivals each has, and so
+which parents the accepts have that follow them.
+
+**It needn't be synced**, but to a quorum. Every node that has the input and the rules writes the same of it. Sending
+it to a reader without the rules is an app's choice, like any sync. A quorum member's has to reach whoever works out
+what's final.
 
 ## For an app
 
 ```
-accepting.accept(input, rules, events)    from ntwk-client: writes what the node lacks, answers the output's id
-accepting.output(input, rules)            that id: an app that watches every ntwk passes over its own output
-identity.vouch(person)                    once, at the start
+ntwk:accepting/output.accept(input, rules, events)    writes what the node lacks, answers the output's id
+ntwk:accepting/output.id(input, rules)                that id: an app that watches every ntwk passes over its own output
+ntwk:accepting/output.accepted(input, rules)          what this node accepted before: to choose between rivals
+ntwk:client/identity.vouch(person)                    once, at the start (ntwk-client's)
 ```
 
+Compose `ntwk-accepting.wasm` into the actor beside `ntwk-client.wasm`: it reads and writes the node through that one.
+
 The app gives each accepted event, in causal order, with the accepted events it follows. Its keys grant
-must cover its node's key (NODE-KEYS.md). A node whose key is gone is still a store, so an app shouldn't stop
+must cover its node's key (../docs/NODE-KEYS.md). A node whose key is gone is still a store, so an app shouldn't stop
 for that: it says so, and the output is written when the key is back.
 
 ## For a reader

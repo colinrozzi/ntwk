@@ -1,0 +1,19 @@
+[package]
+name = "ntwk-quorum-test-actor"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "For the tests beside it: an actor that passes calls on to the packages it is composed with"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+packr-guest = "0.24"
+theater-guest = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+
+[profile.release]
+opt-level = "s"
+lto = true

@@ -94,9 +94,16 @@ exports, so Theater's callbacks: connections, messages) composed with the packag
   `ntwk:causal/delivery`; imports nothing. `causal/` is the same as a crate, for a package that would
   rather have it inside: see `causal/src/lib.rs`, also for parents in other ntwks.
 - `ntwk-client.wasm` (client/): an app's client of its node: read events, and what a watch notification tells of;
-  write, sign and admit events; watch; write what a state machine accepts
-  ([docs/ACCEPTING.md](docs/ACCEPTING.md)). Needs the rpc and keys handlers.
+  write, sign and admit events; watch. Needs the rpc and keys handlers.
 - `ntwk-syncer.wasm`: the default syncer, composed: `syncer/actor` + ntwk-sync + ntwk-client.
+
+And libraries beside the core, for apps that want them. Each is a crate that does no I/O, and in `package/` a package
+that works through ntwk-client, so an actor has that one too:
+
+- `ntwk-accepting.wasm` (accepting/): writes what a state machine accepts, as a ntwk
+  ([accepting/README.md](accepting/README.md)). Exports `ntwk:accepting/output`; no host imports.
+- `ntwk-quorum.wasm` (quorum/): what enough member nodes accepted is final
+  ([docs/proposals/QUORUM.md](docs/proposals/QUORUM.md)). Exports `ntwk:quorum/rule`; no host imports.
 
 ```sh
 tools/compose.py -o my-actor.wasm my-entry.wasm build/ntwk-sync.wasm build/ntwk-client.wasm
@@ -110,7 +117,7 @@ imports. Needs `packr` 0.26 and binaryen's `wasm-merge`: both are in the dev she
 ### From another flake
 
 `packages.<system>.default` is a folder of all of `build/*.wasm`; `ntwk-node`, `ntwk-sync`, `ntwk-causal`,
-`ntwk-client` and `ntwk-syncer` are each a folder with just that one, `ntwk-compose` is
+`ntwk-client`, `ntwk-accepting`, `ntwk-quorum` and `ntwk-syncer` are each a folder with just that one, `ntwk-compose` is
 `tools/compose.py` as a command with all it needs, and `packr` is the CLI it uses.
 
 ```nix
