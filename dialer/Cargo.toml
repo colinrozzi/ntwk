@@ -1,0 +1,18 @@
+[package]
+name = "ntwk-dialer"
+version = "0.1.0"
+edition = "2021"
+description = "Connects to one peer for an actor that syncs, so waiting for it holds up nothing else"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+packr-guest = "0.24"
+theater-guest = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+
+[profile.release]
+opt-level = "s"
+lto = true

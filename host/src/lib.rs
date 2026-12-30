@@ -22,6 +22,7 @@ pub use theater;
 use theater::actor::ActorHandle;
 use theater::config::actor_manifest::{FileSystemHandlerConfig, HandlerConfig, ManifestConfig};
 use theater::config::inheritance::HandlerPermissionPolicy;
+use theater::config::permissions::RuntimePermissions;
 use theater::handler::{Handler, HandlerRegistry};
 use theater::id::TheaterId;
 use theater::messages::{default_init_state, TheaterCommand};
@@ -31,8 +32,10 @@ use theater_handler_filesystem::FileSystemHandler;
 use theater_handler_keys::{KeysHandler, KeysHandlerConfig};
 pub use theater_handler_message_server::MessageRouter;
 use theater_handler_message_server::MessageServerHandler;
+use theater_handler_lifecycle::LifecycleHandler;
 use theater_handler_random::{RandomHandler, RandomHandlerConfig};
 use theater_handler_rpc::RpcHandler;
+use theater_handler_runtime::{RuntimeHandler, RuntimeHostConfig};
 use theater_handler_self::{SelfHandler, SelfHostConfig};
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
@@ -43,6 +46,18 @@ pub const NODE_WASM: &[u8] = include_bytes!(env!("NTWK_WASM"));
 /// What a node runs with, for an app that spawns its node as a child: node/manifest.toml (a
 /// link to it here, so it comes along when this crate is vendored), its `{store}` to fill in. The runtime handler must hold [`NODE_WASM`] as the built-in `ntwk-node`
 pub const NODE_MANIFEST: &str = include_str!("../node-manifest.toml");
+
+/// A dialer, built from ../dialer: it connects to a peer for an actor that syncs, which spawns one for each
+/// (dialer/dialer.pact), so that waiting for a peer that doesn't answer holds up no other
+pub const DIALER_WASM: &[u8] = include_bytes!(env!("NTWK_DIALER_WASM"));
+
+/// What a dialer runs with, for the actor that spawns it: dialer/manifest.toml, its `{address}` to fill in.
+/// The runtime handler must hold [`DIALER_WASM`] as the built-in `ntwk-dialer`
+pub const DIALER_MANIFEST: &str = include_str!("../dialer-manifest.toml");
+
+/// All an actor that syncs may do with the runtime handler: spawn its own children, of the host's built-in
+/// packages. A [`Builder`]'s host has one, `ntwk-dialer`
+pub const SPAWNS_DIALERS: RuntimePermissions = RuntimePermissions { inspect: false, mutate: false, children: true, built_in_only: true };
 
 /// The key folder every host of mine shares: `$NTWK_KEYS`, or `~/.local/share/ntwk/keys`
 pub fn default_keys() -> PathBuf {
@@ -64,7 +79,8 @@ pub struct Builder {
 }
 
 impl Builder {
-    /// self, filesystem (rooted at `home`), message-server, rpc, keys ([`default_keys`]) and random
+    /// self, filesystem (rooted at `home`), message-server, rpc, keys ([`default_keys`]) and random; and, unless
+    /// the host adds its own, lifecycle, and runtime with a dialer to spawn ([`SPAWNS_DIALERS`])
     pub fn new(home: impl Into<PathBuf>) -> Self {
         Self::with_keys(home, default_keys())
     }
@@ -104,7 +120,14 @@ impl Builder {
         for p in [self.home.join("node"), self.keys.clone()] {
             std::fs::create_dir_all(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         }
-        let Builder { home, tx, rx, registry, router, .. } = self;
+        let Builder { home, tx, rx, mut registry, router, .. } = self;
+        let has = registry.names();
+        if !has.iter().any(|n| n == "lifecycle") {
+            registry.register(LifecycleHandler::new(tx.clone()));
+        }
+        if !has.iter().any(|n| n == "runtime") {
+            registry.register(RuntimeHandler::new(RuntimeHostConfig {}, Some(SPAWNS_DIALERS)).with_built_in("ntwk-dialer", Arc::new(DIALER_WASM.to_vec())));
+        }
         let tx_rt = tx.clone();
         tokio::spawn(async move {
             match theater::theater_runtime::TheaterRuntime::new(tx_rt, rx, registry, Arc::new(ResourceCache::new()), theater_native::TokioSpawn).await {

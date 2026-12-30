@@ -65,11 +65,19 @@ one person's.
 bound on each send is the fallback, for a peer too old to say, and a connection a send failed on is closed.
 Anything new that waits on a peer inside an actor's call has to be bounded too.
 
+Connecting isn't done in that actor at all. Theater's `tcp.connect` waits 10 s for an address that doesn't
+answer, so a machine that was off stopped the app for that long at each try, and two of them for good. Each
+peer has an actor of its own that connects to it, a dialer (`dialer/`), and hands the connection over.
+
 A bound alone was rejected: it cuts off a slow peer that's fine, and two nodes that each have a lot for the
 other would cut each other off again and again. So was a queue in Theater's `send`: it would hold a peer's
 whole backlog in memory, where here it's ids.
 
-*Decided in building, ticket t-bcb3f6823637 (2026-12-29).*
+For connecting, a tighter bound was rejected too: it still stops everyone, for each address that's down and at
+each try, and one tight enough not to matter cuts off peers that are far away. So was one dialer for all peers:
+one that's down would hold up connecting to the rest.
+
+*Decided in building, ticket t-bcb3f6823637 (2026-12-29); connecting, ticket t-a5909d583233 (2026-12-30).*
 
 ## Apps compute state
 

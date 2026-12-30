@@ -1,0 +1,28 @@
+# What a dialer runs with. The actor that syncs spawns one for each peer it connects to, as its child,
+# through the runtime handler. Fill in {address}: the peer's, as host:port. The dialer's wasm is ntwk-host's
+# DIALER_WASM, built into the runtime by this name. The spawner needs every handler here itself.
+name = "ntwk-dialer"
+version = "0.1.0"
+package = "ntwk-dialer"
+
+# its log
+[[handler]]
+type = "self"
+
+# how it's asked to connect
+[[handler]]
+type = "message-server"
+
+# how it says what came of it
+[[handler]]
+type = "rpc"
+
+# it ends when the one it connects for does
+[[handler]]
+type = "lifecycle"
+
+# it connects to this peer, and nothing else
+[[handler]]
+type = "tcp"
+allowed_listen = []
+allowed_connect = ["{address}"]

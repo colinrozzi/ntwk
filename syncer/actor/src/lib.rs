@@ -18,6 +18,9 @@
 //! ntwk's id, as bare as those, which is what apps' syncers call it too (sync/src/lib.rs). The index
 //! and the rules are by that name; the node and the host say an id whole.
 //!
+//! It doesn't connect to peers itself: each has a dialer (dialer/), an actor it spawns for that, so one that
+//! doesn't answer holds up no other.
+//!
 //! The protocol calls back into this entry while it runs (for ids, events, the policy), so nothing
 //! here holds the state while it calls the protocol.
 
@@ -44,8 +47,6 @@ fn log(msg: String);
 #[import(module = "theater:simple/self", name = "self")]
 fn self_id() -> String;
 
-#[import(module = "theater:simple/tcp", name = "connect")]
-fn tcp_connect(address: String) -> Result<String, String>;
 #[import(module = "theater:simple/tcp", name = "listen")]
 fn tcp_listen(address: String) -> Result<String, String>;
 #[import(module = "theater:simple/tcp", name = "activate")]
@@ -65,6 +66,10 @@ fn key_sign(name: String, data: Vec<u8>) -> Result<String, String>;
 fn random_u64() -> u64;
 #[import(module = "theater:simple/message-server-host", name = "register")]
 fn register() -> Result<(), String>;
+#[import(module = "theater:simple/message-server-host", name = "send")]
+fn send_message(actor: String, message: Vec<u8>) -> Result<(), String>;
+#[import(module = "theater:simple/runtime", name = "spawn")]
+fn rt_spawn(manifest: String, init_state: Value, wasm: Value) -> Value;
 
 #[import(module = "ntwk:sync/protocol", name = "open")]
 fn sync_open(conn: String, initiator: bool) -> Value;
@@ -107,9 +112,20 @@ const PERSON: &str = "ntwk-me";
 /// every other peer waits, so it's soon dropped. Well under the 30 s a caller of this actor waits
 const SEND_MS: u64 = 10_000;
 
+/// What a peer's dialer runs with, its {address} to fill in
+const DIALER_MANIFEST: &str = include_str!("../../../dialer/manifest.toml");
+
+/// How many ticks a dialer may take to say what came of an ask, before it's taken to have ended: far more
+/// than connecting waits
+const DIALER_TICKS: u32 = 60;
+
 struct Peer {
     address: String,
     conn: Option<String>,
+    /// the actor that connects to it (dialer/), once there's been a need to
+    dialer: Option<String>,
+    /// while that's trying, the ticks since it was asked
+    dialing: Option<u32>,
 }
 
 struct State {
@@ -253,23 +269,62 @@ fn forget(conn: &str) {
     });
 }
 
-/// Connect to every peer it isn't connected to
-fn connect_all() {
-    let todo: Vec<String> = STATE.with(|st| st.peers.iter().filter(|p| p.conn.is_none()).map(|p| p.address.clone()).collect());
-    for address in todo {
-        // not up: the next tick tries again
-        let Ok(conn) = tcp_connect(address.clone()) else { continue };
-        STATE.with_mut(|st| {
-            if let Some(p) = st.peers.iter_mut().find(|p| p.address == address) {
-                p.conn = Some(conn.clone());
-            }
-        });
-        act(sync_open(conn.clone(), true));
-        if let Err(e) = tcp_set_active(conn.clone(), "active".to_string()) {
-            log(format!("ntwk-syncer: {}: {}", address, e));
-            sync_closed(conn.clone());
-            forget(&conn);
+/// A dialer for this address: an actor of its own, as connecting waits for the peer, and here every other
+/// peer would wait too
+fn spawn_dialer(address: &str) -> Result<String, String> {
+    // it goes in a quoted string there
+    if address.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
+        return Err("not an address".to_string());
+    }
+    let none = |inner_type| Value::Option { inner_type, value: None };
+    match rt_spawn(format!("inline:{}", DIALER_MANIFEST.replace("{address}", address)), none(ValueType::U64), none(ValueType::List(Box::new(ValueType::U8)))) {
+        Value::Result { value: Ok(id), .. } => Ok(text(Some(&id))),
+        other => Err(format!("its dialer didn't start: {:?}", other)),
+    }
+}
+
+/// Have a peer's dialer connect to it. `dialed` hears what came of it
+fn dial(address: &str) {
+    let r = (|| {
+        let known = STATE.with(|st| st.peers.iter().find(|p| p.address == address).and_then(|p| p.dialer.clone()));
+        let dialer = match known {
+            Some(d) => d,
+            None => spawn_dialer(address)?,
+        };
+        send_message(dialer.clone(), format!("{} {}", self_id(), address).into_bytes())?;
+        Ok::<String, String>(dialer)
+    })();
+    if let Err(ref e) = r {
+        log(format!("ntwk-syncer: {}: {}", address, e));
+    }
+    STATE.with_mut(|st| {
+        if let Some(p) = st.peers.iter_mut().find(|p| p.address == address) {
+            p.dialing = r.is_ok().then_some(0);
+            // one that can't be asked has ended: the next tick starts another
+            p.dialer = r.ok();
         }
+    });
+}
+
+/// Connect to every peer it isn't connected to, or connecting to
+fn connect_all() {
+    let todo: Vec<String> = STATE.with_mut(|st| {
+        let mut todo = Vec::new();
+        for p in st.peers.iter_mut().filter(|p| p.conn.is_none()) {
+            match p.dialing {
+                Some(n) if n < DIALER_TICKS => p.dialing = Some(n + 1),
+                lost => {
+                    if lost.is_some() {
+                        p.dialer = None;
+                    }
+                    todo.push(p.address.clone());
+                }
+            }
+        }
+        todo
+    });
+    for address in todo {
+        dial(&address);
     }
 }
 
@@ -444,11 +499,11 @@ fn add_peer(address: String) -> Value {
         if st.peers.iter().any(|p| p.address == address) {
             return false;
         }
-        st.peers.push(Peer { address, conn: None });
+        st.peers.push(Peer { address: address.clone(), conn: None, dialer: None, dialing: None });
         true
     });
     if new {
-        connect_all();
+        dial(&address);
     }
     unit_ok()
 }
@@ -456,6 +511,39 @@ fn add_peer(address: String) -> Value {
 #[export(name = "ntwk:sync/syncer.tick")]
 fn tick() -> Value {
     connect_all();
+    unit_ok()
+}
+
+/// A peer's dialer is done: the connection, which is this actor's now, or why there's none
+#[export(name = "ntwk:sync/dialing.dialed")]
+fn dialed(address: String, conn: Value) -> Value {
+    let conn = match conn {
+        Value::Result { value: Ok(id), .. } => Some(text(Some(&id))),
+        _ => None,
+    };
+    let wanted = STATE.with_mut(|st| match st.peers.iter_mut().find(|p| p.address == address) {
+        Some(p) => {
+            p.dialing = None;
+            // not up: the next tick tries again
+            let wanted = p.conn.is_none();
+            if wanted {
+                p.conn = conn.clone();
+            }
+            wanted
+        }
+        None => false,
+    });
+    let Some(conn) = conn else { return unit_ok() };
+    if !wanted {
+        let _ = tcp_close(conn);
+        return unit_ok();
+    }
+    act(sync_open(conn.clone(), true));
+    if let Err(e) = tcp_set_active(conn.clone(), "active".to_string()) {
+        log(format!("ntwk-syncer: {}: {}", address, e));
+        sync_closed(conn.clone());
+        forget(&conn);
+    }
     unit_ok()
 }
 
@@ -505,8 +593,8 @@ fn handle_connection(conn: String) -> Value {
 }
 
 #[export(name = "theater:simple/tcp-client.handle-connection-transfer")]
-fn handle_connection_transfer(conn: String) -> Value {
-    let _ = tcp_close(conn);
+fn handle_connection_transfer(_conn: String) -> Value {
+    // a dialer's: it says whose it is through `dialed`
     unit_ok()
 }
 

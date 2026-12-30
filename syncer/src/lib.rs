@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use ntwk_host::theater::actor::ActorHandle;
 use ntwk_host::theater::config::actor_manifest::HandlerConfig;
+use ntwk_host::theater::config::inheritance::{HandlerInheritance, HandlerPermissionPolicy};
 use ntwk_host::theater::pack_bridge::{Value, ValueType};
 use ntwk_host::Host;
 use serde::Serialize;
@@ -131,7 +132,7 @@ impl Drop for Discovery {
 pub async fn start(host: &Host, opts: Options) -> Result<Syncer, String> {
     let node_key = host.node_key().await?;
     let (_, handle) = host
-        .spawn(
+        .spawn_with(
             "ntwk-syncer",
             SYNCER_WASM,
             vec![
@@ -142,7 +143,11 @@ pub async fn start(host: &Host, opts: Options) -> Result<Syncer, String> {
                 ntwk_host::keys(&[&node_key.name, "ntwk-me"]),
                 HandlerConfig::unit("random"),
                 HandlerConfig::unit("message-server"),
+                // a dialer for each peer, and what they run with
+                HandlerConfig::unit("runtime"),
+                HandlerConfig::unit("lifecycle"),
             ],
+            HandlerPermissionPolicy { runtime: HandlerInheritance::Restrict(ntwk_host::SPAWNS_DIALERS), ..Default::default() },
         )
         .await?;
     let key = match call(&handle, "setup", vec![Value::String(host.node().to_string()), Value::String(opts.listen.clone())]).await? {
@@ -180,6 +185,7 @@ impl Syncer {
         &self.key
     }
 
+    /// Stay connected to this peer. It answers before it's connected, and however long the peer takes
     pub async fn add_peer(&self, address: &str) -> Result<(), String> {
         call(&self.handle, "add-peer", vec![Value::String(address.to_string())]).await.map(|_| ())
     }

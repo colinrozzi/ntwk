@@ -653,3 +653,112 @@ async fn a_node_that_doesnt_read_for_minutes_and_goes_ends_nothing() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     until_status(&k, 10, "still there", |s| s.contains("everything")).await;
 }
+
+// ── addresses that don't answer ─────────────────────────────────────────────
+
+/// An address where connecting is never answered, as with a machine that's off or behind a firewall: a
+/// listener whose queue is full, so what else comes is dropped. It needs no network, or a route that
+/// happens to go nowhere. Hold it to keep it so
+struct Silent {
+    address: String,
+    _listener: tokio::net::TcpListener,
+    _queued: Vec<TcpStream>,
+}
+
+async fn silent() -> Silent {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(1).unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let mut queued = Vec::new();
+    while let Ok(conn) = tokio::time::timeout(Duration::from_millis(500), TcpStream::connect(&address)).await {
+        queued.push(conn.unwrap());
+        assert!(queued.len() < 100, "the queue never fills");
+    }
+    Silent { address, _listener: listener, _queued: queued }
+}
+
+/// Peers whose address doesn't answer hold up no other: one that does is connected to and synced with,
+/// and callers are answered, all the while they're tried
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_address_that_doesnt_answer_holds_up_no_other() {
+    let keys = tempfile::tempdir().unwrap();
+    let (a, b) = (peer(keys.path()).await, peer(keys.path()).await);
+    let (down, also_down) = (silent().await, silent().await);
+    let start = Instant::now();
+    for address in [&down.address, &also_down.address, &b.listen] {
+        a.syncer.add_peer(address).await.unwrap();
+    }
+    // a try takes 10 s: the one that's up would be connected to after both, and calls would wait as long. These
+    // bounds leave room for a busy machine
+    until_status(&a, 10, "connected to the one that's up", |s| s.contains(&format!("{} {} syncing", b.listen, &b.syncer.key()[..8]))).await;
+    assert!(start.elapsed() < Duration::from_secs(10), "connecting to the one that's up took {:?}", start.elapsed());
+
+    // longer than one try takes, so it's seen between tries too
+    let k = SigningKey::from_bytes(&[12; 32]);
+    let g = event(&k, None, "kind chat\nname up\n");
+    b.admit(&g).await;
+    let (mut n, mut slowest) = (1, Duration::ZERO);
+    while start.elapsed() < Duration::from_secs(15) {
+        let asked = Instant::now();
+        b.admit(&event(&k, Some(&g.0), &format!("message {n}"))).await;
+        n += 1;
+        until_all_hold(&[&a, &b], n + 2 * VOUCH).await;
+        a.syncer.status().await.unwrap();
+        slowest = slowest.max(asked.elapsed());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(slowest < Duration::from_secs(5), "an event and a call took {slowest:?}");
+    let status = a.syncer.status().await.unwrap();
+    assert!(status.contains(&format!("peer {} not connected", down.address)), "{status}");
+}
+
+/// A peer that isn't up when it's listed is connected to once it is, and again after it goes
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_that_comes_and_goes_is_connected_to_again() {
+    let keys = tempfile::tempdir().unwrap();
+    let a = peer(keys.path()).await;
+    let address = ntwk_syncer::free_address().unwrap();
+    a.syncer.add_peer(&address).await.unwrap();
+    // refused at least once
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let listener = tokio::net::TcpListener::bind(&address).await.unwrap();
+    for _ in 0..2 {
+        let (mut conn, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept()).await.expect("it connects").unwrap();
+        // and it's the syncer's to talk on
+        let said = tokio::time::timeout(Duration::from_secs(5), conn.read(&mut [0; 64])).await.expect("it says hello").unwrap();
+        assert!(said > 0);
+        until_status(&a, 5, "connecting to it", |s| s.contains(&format!("peer {address} connecting"))).await;
+    }
+}
+
+/// The actors that connect to a syncer's peers end when it does: an app that starts its core again would
+/// otherwise gather them
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dialers_end_with_their_syncer() {
+    let keys = tempfile::tempdir().unwrap();
+    let a = peer(keys.path()).await;
+    let named = |name: &'static str| {
+        let commands = a.commands.clone();
+        async move {
+            let (tx, rx) = oneshot::channel();
+            commands.send(TheaterCommand::GetActors { response_tx: tx }).unwrap();
+            rx.await.unwrap().unwrap().into_iter().filter(|(_, n, _)| n == name).map(|(id, _, _)| id).collect::<Vec<_>>()
+        }
+    };
+    for _ in 0..2 {
+        a.syncer.add_peer(&ntwk_syncer::free_address().unwrap()).await.unwrap();
+    }
+    // each is tried a few times, by the same one
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(named("ntwk-dialer").await.len(), 2, "one a peer");
+    let (tx, rx) = oneshot::channel();
+    a.commands.send(TheaterCommand::StopActor { actor_id: named("ntwk-syncer").await[0], response_tx: tx }).unwrap();
+    rx.await.unwrap().unwrap();
+    let gone = async {
+        while !named("ntwk-dialer").await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), gone).await.expect("the dialers end");
+}

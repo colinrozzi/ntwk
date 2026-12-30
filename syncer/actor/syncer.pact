@@ -7,6 +7,31 @@ record channel-accept {
     message: option<list<u8>>,
 }
 
+// theater:simple/runtime's
+variant spawn-failure {
+    bad-manifest(string),
+    wasm-fetch(string),
+    handler-registry(string),
+    wasm-invalid(string),
+    interface-mismatch(string),
+    missing-interface(string),
+    missing-metadata(string),
+    init-failed(string),
+    child-panicked(string),
+    child-stopped(string),
+    timeout(string),
+    internal(string),
+}
+
+variant runtime-error {
+    permission-denied(string),
+    runtime-unavailable,
+    actor-not-found(string),
+    invalid-argument(string),
+    spawn-failed(spawn-failure),
+    internal(string),
+}
+
 // ntwk-sync's (sync/package/sync.pact)
 record send {
     conn: string,
@@ -79,7 +104,6 @@ imports {
         self: func() -> string,
     }
     theater:simple/tcp {
-        connect: func(address: string) -> result<string, string>,
         listen: func(address: string) -> result<string, string>,
         activate: func(connection-id: string) -> result<_, string>,
         set-active: func(connection-id: string, mode: string) -> result<_, string>,
@@ -97,6 +121,10 @@ imports {
     }
     theater:simple/message-server-host {
         register: func() -> result<_, string>,
+        send: func(actor-id: string, msg: list<u8>) -> result<_, string>,
+    }
+    theater:simple/runtime {
+        spawn: func(manifest: string, init-state: option<value>, wasm-bytes: option<list<u8>>) -> result<string, runtime-error>,
     }
     ntwk:sync/protocol {
         open: func(conn: string, initiator: bool) -> out,
@@ -149,14 +177,16 @@ exports {
     // once: the node to sync, and where to listen for peers. Answers whose node it is, by the
     // person's key (64 hex): what someone else names to sync with it
     ntwk:sync/syncer.setup: func(node: string, listen: string) -> result<string, string>,
-    // a peer to stay connected to, as host:port
+    // a peer to stay connected to, as host:port. It answers before it's connected
     ntwk:sync/syncer.add-peer: func(address: string) -> result<_, string>,
     // sync a state machine with the nodes of these keys, and with my own nodes
     ntwk:sync/syncer.sync: func(sm: string, keys: list<string>) -> result<_, string>,
     // sync every state machine with my own nodes, taking up any they have
     ntwk:sync/syncer.everything: func(on: bool) -> result<_, string>,
-    // connect to the peers it isn't connected to: the host calls it every few seconds
+    // have the peers it isn't connected to connected to: the host calls it every few seconds
     ntwk:sync/syncer.tick: func() -> result<_, string>,
+    // for a peer's dialer (dialer/dialer.pact): the connection it made and gave this, or why not
+    ntwk:sync/dialing.dialed: func(address: string, conn: result<string, string>) -> result<_, string>,
     // a line per peer
     ntwk:sync/syncer.status: func() -> result<string, string>,
 

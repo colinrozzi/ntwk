@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build ntwk: the node, the packages (ntwk-sync, ntwk-causal, ntwk-client, and the
+# Build ntwk: the node, the dialer, the packages (ntwk-sync, ntwk-causal, ntwk-client, and the
 # libraries ntwk-accepting and ntwk-quorum), the actors composed of them (the
 # default syncer), the cli app, then the ntwk binary that embeds them.
 #
@@ -13,13 +13,14 @@ unset NTWK_WASMS # embed the wasms built here, even from an app's dev shell
 out=wasm32-unknown-unknown/release
 
 # pack_types!(file = ...) doesn't tell cargo about its .pact file: touch so an edited one is read
-touch node/src/lib.rs cli/src/lib.rs syncer/actor/src/lib.rs sync/package/src/lib.rs causal/package/src/lib.rs client/src/lib.rs \
+touch node/src/lib.rs cli/src/lib.rs dialer/src/lib.rs syncer/actor/src/lib.rs sync/package/src/lib.rs causal/package/src/lib.rs client/src/lib.rs \
     accepting/package/src/lib.rs quorum/package/src/lib.rs quorum/tests/runtime/actor/src/lib.rs
-for d in node sync/package causal/package client accepting/package quorum/package quorum/tests/runtime/actor syncer/actor cli; do
+for d in node dialer sync/package causal/package client accepting/package quorum/package quorum/tests/runtime/actor syncer/actor cli; do
     (cd $d && cargo build -q --release --target wasm32-unknown-unknown)
 done
 mkdir -p build
 cp node/target/$out/ntwk_node.wasm build/ntwk-node.wasm
+cp dialer/target/$out/ntwk_dialer.wasm build/ntwk-dialer.wasm
 cp sync/package/target/$out/ntwk_sync_package.wasm build/ntwk-sync.wasm
 cp causal/package/target/$out/ntwk_causal_package.wasm build/ntwk-causal.wasm
 packr inspect build/ntwk-causal.wasm >/dev/null # its interface can be found

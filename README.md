@@ -101,6 +101,8 @@ exports, so Theater's callbacks: connections, messages) composed with the packs 
   rather have it inside: see `causal/src/lib.rs`, also for parents in other ntwks.
 - `ntwk-client.wasm` (client/): an app's client of its node: read events, and what a watch notification tells of;
   write, sign and admit events; watch. Needs the rpc and keys handlers.
+- `ntwk-dialer.wasm` (dialer/): an actor of its own, not a package: it connects to one peer for the actor
+  that syncs, which spawns it.
 - `ntwk-syncer.wasm`: the default syncer, composed: `syncer/actor` + ntwk-sync + ntwk-client.
 
 And libraries beside the core, for apps that want them. Each is a crate that does no I/O, and in `package/` a pack
@@ -122,7 +124,7 @@ imports. Needs `packr` 0.26 and binaryen's `wasm-merge`: both are in the dev she
 
 ### From another flake
 
-`packages.<system>.default` is a folder of all of `build/*.wasm`; `ntwk-node`, `ntwk-sync`, `ntwk-causal`,
+`packages.<system>.default` is a folder of all of `build/*.wasm`; `ntwk-node`, `ntwk-dialer`, `ntwk-sync`, `ntwk-causal`,
 `ntwk-client`, `ntwk-accepting`, `ntwk-quorum` and `ntwk-syncer` are each a folder with just that one, `ntwk-compose` is
 `tools/compose.py` as a command with all it needs, and `packr` is the CLI it uses.
 
@@ -149,7 +151,7 @@ imports. Needs `packr` 0.26 and binaryen's `wasm-merge`: both are in the dev she
 
 ### The host crates, from another repo
 
-An app's own host takes `ntwk-host` and `ntwk-syncer` from git. They embed the node's and the syncer's
+An app's own host takes `ntwk-host` and `ntwk-syncer` from git. They embed the node's, the dialer's and the syncer's
 wasms, which git doesn't have, so building them needs `NTWK_WASMS` set to a folder with those: the
 flake's default package, at the same revision. An app's dev shell can set it:
 
@@ -185,6 +187,10 @@ itself, never by whose it is. Each side says how much it takes before it has dea
 more, so one that's slow, or stops reading, holds up only itself. An app that drives its connections from one
 actor also bounds its sends (Theater's `set-write-timeout`), for a peer too old to say what it takes, and
 closes a connection a send failed on.
+
+Nor does it connect itself, as that waits for the peer. It spawns a dialer (`dialer/`) for each peer, which
+connects and hands it the connection, so an address that doesn't answer holds up only itself. An app's own
+syncer does the same: `dialer/dialer.pact` says how to ask one, and `dialer/manifest.toml` what it runs with.
 
 Each node has a key of its own, which it proves itself with, and its person vouches for it with a
 signed event ([docs/NODE-KEYS.md](docs/NODE-KEYS.md)). Your key is in one folder on a machine

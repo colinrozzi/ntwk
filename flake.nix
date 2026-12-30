@@ -76,6 +76,11 @@
           files = lib.fileset.union event (lib.fileset.difference ./node (lib.fileset.unions [ ./node/README.md ./node/tests ]));
           lib-name = "ntwk_node";
         };
+        ntwk-dialer = wasm {
+          name = "ntwk-dialer";
+          dir = ./dialer;
+          lib-name = "ntwk_dialer";
+        };
         ntwk-sync = wasm {
           name = "ntwk-sync";
           dir = ./sync/package;
@@ -113,7 +118,7 @@
         syncer-entry = wasm {
           name = "ntwk_syncer_actor";
           dir = ./syncer/actor;
-          files = lib.fileset.union event ./syncer/actor;
+          files = lib.fileset.unions [ event ./syncer/actor ./dialer/manifest.toml ];
           lib-name = "ntwk_syncer_actor";
         };
         ntwk-syncer = pkgs.runCommand "ntwk-syncer" { nativeBuildInputs = [ ntwk-compose ]; } ''
@@ -125,12 +130,12 @@
       in
       {
         packages = {
-          inherit packr ntwk-compose ntwk-node ntwk-sync ntwk-causal ntwk-client ntwk-accepting ntwk-quorum ntwk-syncer;
+          inherit packr ntwk-compose ntwk-node ntwk-dialer ntwk-sync ntwk-causal ntwk-client ntwk-accepting ntwk-quorum ntwk-syncer;
 
           # all of build/*.wasm in one folder
           default = pkgs.runCommand "ntwk" { } ''
             mkdir $out
-            cp ${ntwk-node}/*.wasm ${ntwk-sync}/*.wasm ${ntwk-causal}/*.wasm ${ntwk-client}/*.wasm ${ntwk-accepting}/*.wasm ${ntwk-quorum}/*.wasm ${ntwk-syncer}/*.wasm $out
+            cp ${ntwk-node}/*.wasm ${ntwk-dialer}/*.wasm ${ntwk-sync}/*.wasm ${ntwk-causal}/*.wasm ${ntwk-client}/*.wasm ${ntwk-accepting}/*.wasm ${ntwk-quorum}/*.wasm ${ntwk-syncer}/*.wasm $out
           '';
         };
 

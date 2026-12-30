@@ -1758,9 +1758,11 @@ dependencies = [
  "theater",
  "theater-handler-filesystem",
  "theater-handler-keys",
+ "theater-handler-lifecycle",
  "theater-handler-message-server",
  "theater-handler-random",
  "theater-handler-rpc",
+ "theater-handler-runtime",
  "theater-handler-self",
  "theater-native",
  "tokio",
@@ -2864,6 +2866,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "theater-handler-lifecycle"
+version = "0.3.14"
+source = "git+https://github.com/colinrozzi/theater?branch=main#1366f732d3eb97506999f472a6a11aad567d0b5b"
+dependencies = [
+ "anyhow",
+ "theater",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "theater-handler-message-server"
 version = "0.3.13"
 source = "git+https://github.com/colinrozzi/theater?branch=main#1366f732d3eb97506999f472a6a11aad567d0b5b"
@@ -2900,6 +2913,20 @@ dependencies = [
  "anyhow",
  "serde",
  "theater",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "theater-handler-runtime"
+version = "0.3.0"
+source = "git+https://github.com/colinrozzi/theater?branch=main#1366f732d3eb97506999f472a6a11aad567d0b5b"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "theater",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]

@@ -17,6 +17,8 @@ theater-handler-filesystem = { git = "https://github.com/colinrozzi/theater", br
 theater-handler-message-server = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 theater-handler-rpc = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 theater-handler-keys = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-runtime = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-lifecycle = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 theater-handler-random = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
