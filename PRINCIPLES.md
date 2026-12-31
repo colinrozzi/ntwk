@@ -180,9 +180,9 @@ new output. [accepting/README.md](accepting/README.md) has the format.
 *Decided in building, ticket t-adc6a01ef41f (2026-12-27), from the principle below that state machines always
 write a ntwk.*
 
-## Reusable parts are packr packages
+## Reusable parts are packs
 
-Shared pieces (`ntwk-sync`, `ntwk-causal`, `ntwk-client`, `ntwk-accepting`, `ntwk-quorum`) are packr packages, composed into actors. An
+Shared pieces (`ntwk-sync`, `ntwk-causal`, `ntwk-client`, `ntwk-accepting`, `ntwk-quorum`) are packs, composed into actors. An
 actor is an entry, which owns Theater's callbacks, plus packages.
 
 *Decided 2026-12-22.*
@@ -304,7 +304,7 @@ their keys, not people for now, and the threshold is more than half.
 ## Where it's going: install, don't build
 
 Checking out the repos and building is fine while ntwk is early, but it isn't how people
-should get it. Apps are platform-independent wasm, shipped once as packr packages that any
+should get it. Apps are platform-independent wasm, shipped once as packs that any
 keeper can run. Host binaries come from `nix profile install` with a binary cache, or as
 prebuilt release binaries.
 

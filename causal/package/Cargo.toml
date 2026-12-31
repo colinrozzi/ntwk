@@ -2,7 +2,7 @@
 name = "ntwk-causal-package"
 version = "0.1.0"
 edition = "2021"
-description = "ntwk-causal as a packr package: causal delivery to link into an actor"
+description = "ntwk-causal as a pack: causal delivery to link into an actor"
 
 [workspace]
 

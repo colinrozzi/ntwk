@@ -1,4 +1,4 @@
-//! ntwk-accepting as a packr package: writes accepting ntwks to a node, through ntwk-client. See accepting.pact.
+//! ntwk-accepting as a pack: writes accepting ntwks to a node, through ntwk-client. See accepting.pact.
 
 #![no_std]
 
