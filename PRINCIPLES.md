@@ -214,6 +214,25 @@ don't run as processes, or under `ntwk up`.
 
 *Decided 2026-12-24.*
 
+## What says a process is up goes when the process does
+
+A process that lists itself for others holds a lock on its entry, and the system lets go of it however the
+process ends. So an entry nobody holds is a dead process's, and whoever reads the list removes it. The peers
+folder works this way.
+
+**Why:** a killed process can't clean up after itself, so its address stayed in the peers folder, and every
+node that started after dialed it for good. A pid can be another process's by now, and means nothing in another container;
+a start time as well would need different code on macOS and Linux. Dropping what refuses for a while takes
+a clock and a guess, and would drop a node that's only out of reach: a tunnel that's down, or a port a
+container can't get to. A lock is the same call on both systems, with nothing to guess. The apps already lock
+their homes this way.
+
+**So:** a reader removes only an entry that says it's held (`<address>.held`). One a person wrote, or an ntwk
+from before this, stays, whether or not it answers. An entry's text is still only the address, so
+anything that reads the folder goes on working.
+
+*Decided in building, ticket t-1900a8782df3 (2026-12-31).*
+
 ## Names
 
 Inside ntwk's world, drop the `ntwk-` prefix: in prose, packages, actors and state machine

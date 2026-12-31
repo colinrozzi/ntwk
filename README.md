@@ -197,8 +197,12 @@ What a ntwk syncs with is up to the node's owner: `sync(sm, keys)` syncs it with
 the nodes of the people with those keys. `ntwk up` syncs everything with my own (`everything`),
 taking up any ntwk they have. Each lists its address in `$NTWK_PEERS` (`~/.local/share/ntwk/peers`) and
 connects to every other one there: two `ntwk up`s in different homes find each other with no
-setup. Someone else's node: `ntwk peer <host:port>`, and `ntwk sync <ntwk> <their key>` on each
-side (`ntwk sync` shows yours on its `key` line).
+setup. A node holds a lock on its entry there, `<address>.held`, for as long as it's up, and the others
+remove one nobody holds, so a killed node doesn't stay listed. A file with any other name is yours: write an
+address in one to list a node elsewhere, and no reader removes it.
+
+Someone else's node: `ntwk peer <host:port>`, and `ntwk sync <ntwk> <their key>` on each side (`ntwk sync`
+shows yours on its `key` line).
 
 Not yet: unsubscribing a live connection; encryption; binding the handshake to the connection;
 learning of a ntwk before syncing it (an invite); withdrawing a vouch.
