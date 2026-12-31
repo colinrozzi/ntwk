@@ -129,6 +129,22 @@ a new option in the default one.
 
 *Decided 2026-12-22.*
 
+## Connections are done once, in a pack
+
+`peers/` (ntwk-peers) has the connections of an actor that syncs: connecting, taking connections in, sending
+and dropping. The default syncer uses it, and an app's core is to use it too. ntwk-sync still does no I/O.
+
+**Why:** each app's core had a copy, and so did the default syncer. When one address that doesn't answer held
+up every peer, the fix was needed in all five. Colin: "that copy is the cause to fix, not four more edits".
+
+**So:** a core has no tcp code of its own. It hands on the calls Theater makes to its entry, as only an entry
+gets those, and is told what was sent and what was dropped, for what it keeps by connection. What it says to
+its peers besides the protocol goes through the pack too.
+
+It isn't in ntwk-sync's own pack, so that an actor that brings its bytes another way can still link that.
+
+*Decided by Colin 2026-12-31 (ticket t-a5909d583233): that it lives once. How it's divided is decided in building.*
+
 ## A ntwk's scope is its id's bare hex
 
 On the wire a ntwk is named as every event is there: by the 64 hex of its id, without the `sha256:`.
@@ -193,7 +209,7 @@ write a ntwk.*
 
 ## Reusable parts are packs
 
-Shared pieces (`ntwk-sync`, `ntwk-causal`, `ntwk-client`, `ntwk-accepting`, `ntwk-quorum`) are packs, composed into actors. An
+Shared pieces (`ntwk-sync`, `ntwk-peers`, `ntwk-causal`, `ntwk-client`, `ntwk-accepting`, `ntwk-quorum`) are packs, composed into actors. An
 actor is an entry, which owns Theater's callbacks, plus packages.
 
 *Decided 2026-12-22.*
