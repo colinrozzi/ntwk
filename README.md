@@ -186,6 +186,9 @@ more, so one that's slow, or stops reading, holds up only itself. An app that dr
 actor also bounds its sends (Theater's `set-write-timeout`), for a peer too old to say what it takes, and
 closes a connection a send failed on.
 
+Nor does it wait to be connected: it uses Theater's `connect-async`, and hears of the connection, or the error,
+in its `tcp-client.on-connect`. So an address that doesn't answer holds up no other peer.
+
 Each node has a key of its own, which it proves itself with, and its person vouches for it with a
 signed event ([docs/NODE-KEYS.md](docs/NODE-KEYS.md)). Your key is in one folder on a machine
 (`$NTWK_KEYS`, or `~/.local/share/ntwk/keys`), so every node there is yours.

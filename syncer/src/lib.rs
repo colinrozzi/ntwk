@@ -180,6 +180,7 @@ impl Syncer {
         &self.key
     }
 
+    /// Stay connected to this peer. It answers before it's connected, however long the peer takes
     pub async fn add_peer(&self, address: &str) -> Result<(), String> {
         call(&self.handle, "add-peer", vec![Value::String(address.to_string())]).await.map(|_| ())
     }
