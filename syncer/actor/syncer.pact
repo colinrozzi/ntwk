@@ -73,19 +73,26 @@ record node-key {
     key: string,
 }
 
+// ntwk-peers' (peers/peers.pact)
+// what a call did
+record done {
+    // how many messages it sent
+    sent: u32,
+    // the connections it dropped, for an app that keeps something by connection: they're gone, on-close or not
+    dropped: list<string>,
+}
+
+// a peer to stay connected to
+record address {
+    address: string,
+    // its connection, or the first connect to it while that's under way, as in peers
+    conn: option<string>,
+}
+
 imports {
     theater:simple/self {
         log: func(msg: string),
         self: func() -> string,
-    }
-    theater:simple/tcp {
-        connect-async: func(address: string) -> result<string, string>,
-        listen: func(address: string) -> result<string, string>,
-        activate: func(connection-id: string) -> result<_, string>,
-        set-active: func(connection-id: string, mode: string) -> result<_, string>,
-        send: func(connection-id: string, data: list<u8>) -> result<u64, string>,
-        set-write-timeout: func(timeout-ms: u64) -> result<_, string>,
-        close: func(connection-id: string) -> result<_, string>,
     }
     theater:simple/keys {
         key-new: func(name: string) -> result<string, string>,
@@ -98,13 +105,20 @@ imports {
     theater:simple/message-server-host {
         register: func() -> result<_, string>,
     }
-    ntwk:sync/protocol {
-        open: func(conn: string, initiator: bool) -> out,
-        closed: func(conn: string) -> bool,
-        receive: func(conn: string, data: list<u8>) -> out,
-        stored: func(events: list<stored-event>) -> out,
-        refresh: func() -> out,
+    ntwk:peers/connections {
+        setup: func(listen: string) -> result<_, string>,
+        add-peer: func(address: string) -> bool,
+        tick: func() -> bool,
+        addresses: func() -> list<address>,
         peers: func() -> list<peer>,
+        accepted: func(conn: string) -> result<done, string>,
+        connected: func(conn: string, outcome: result<_, string>) -> result<done, string>,
+        received: func(conn: string, data: list<u8>) -> done,
+        closed: func(conn: string) -> bool,
+        stored: func(events: list<stored-event>) -> done,
+        refresh: func() -> done,
+        send: func(conn: string, data: list<u8>) -> done,
+        drop: func(conn: string, why: string) -> done,
     }
     ntwk:sync/identity {
         vouch: func(file: list<u8>) -> result<_, string>,

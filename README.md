@@ -99,9 +99,11 @@ exports, so Theater's callbacks: connections, messages) composed with the packs 
   (by depth, then id). It knows the heads, and what waits for which missing parents. Exports
   `ntwk:causal/delivery`; imports nothing. `causal/` is the same as a crate, for a pack that would
   rather have it inside: see `causal/src/lib.rs`, also for parents in other ntwks.
+- `ntwk-peers.wasm` (peers/): the connections of an actor that syncs: it connects to peers and stays connected, takes
+  connections in, and sends and drops as ntwk-sync says. The entry hands it Theater's tcp calls. Needs the tcp handler.
 - `ntwk-client.wasm` (client/): an app's client of its node: read events, and what a watch notification tells of;
   write, sign and admit events; watch. Needs the rpc and keys handlers.
-- `ntwk-syncer.wasm`: the default syncer, composed: `syncer/actor` + ntwk-sync + ntwk-client.
+- `ntwk-syncer.wasm`: the default syncer, composed: `syncer/actor` + ntwk-sync + ntwk-peers + ntwk-client.
 
 And libraries beside the core, for apps that want them. Each is a crate that does no I/O, and in `package/` a pack
 that works through ntwk-client, so an actor has that one too:
@@ -112,7 +114,7 @@ that works through ntwk-client, so an actor has that one too:
   ([docs/proposals/QUORUM.md](docs/proposals/QUORUM.md)). Exports `ntwk:quorum/rule`; no host imports.
 
 ```sh
-tools/compose.py -o my-actor.wasm my-entry.wasm build/ntwk-sync.wasm build/ntwk-client.wasm
+tools/compose.py -o my-actor.wasm my-entry.wasm build/ntwk-sync.wasm build/ntwk-peers.wasm build/ntwk-client.wasm
 ```
 
 Each import one pack makes that another exports is linked (an import names a whole interface,
@@ -122,7 +124,7 @@ imports. Needs `packr` 0.26 and binaryen's `wasm-merge`: both are in the dev she
 
 ### From another flake
 
-`packages.<system>.default` is a folder of all of `build/*.wasm`; `ntwk-node`, `ntwk-sync`, `ntwk-causal`,
+`packages.<system>.default` is a folder of all of `build/*.wasm`; `ntwk-node`, `ntwk-sync`, `ntwk-peers`, `ntwk-causal`,
 `ntwk-client`, `ntwk-accepting`, `ntwk-quorum` and `ntwk-syncer` are each a folder with just that one, `ntwk-compose` is
 `tools/compose.py` as a command with all it needs, and `packr` is the CLI it uses.
 
@@ -141,7 +143,7 @@ imports. Needs `packr` 0.26 and binaryen's `wasm-merge`: both are in the dev she
         { nativeBuildInputs = [ ntwk.packages.${system}.ntwk-compose ]; } ''
         mkdir $out
         ntwk-compose -o $out/my-actor.wasm \
-          ${./my-entry.wasm} ${wasms}/ntwk-sync.wasm ${wasms}/ntwk-client.wasm
+          ${./my-entry.wasm} ${wasms}/ntwk-sync.wasm ${wasms}/ntwk-peers.wasm ${wasms}/ntwk-client.wasm
       '';
     };
 }
@@ -188,6 +190,8 @@ closes a connection a send failed on.
 
 Nor does it wait to be connected: it uses Theater's `connect-async`, and hears of the connection, or the error,
 in its `tcp-client.on-connect`. So an address that doesn't answer holds up no other peer.
+
+Both are done once, for every app that syncs, by a pack, ntwk-peers (`peers/`): see `peers/peers.pact`.
 
 Each node has a key of its own, which it proves itself with, and its person vouches for it with a
 signed event ([docs/NODE-KEYS.md](docs/NODE-KEYS.md)). Your key is in one folder on a machine

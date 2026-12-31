@@ -82,6 +82,11 @@
           files = lib.fileset.union event ./sync;
           lib-name = "ntwk_sync_package";
         };
+        ntwk-peers = wasm {
+          name = "ntwk-peers";
+          dir = ./peers;
+          lib-name = "ntwk_peers";
+        };
         ntwk-causal = wasm {
           name = "ntwk-causal";
           dir = ./causal/package;
@@ -120,17 +125,17 @@
           mkdir $out
           ntwk-compose -o $out/ntwk-syncer.wasm \
             ${syncer-entry}/ntwk_syncer_actor.wasm \
-            ${ntwk-sync}/ntwk-sync.wasm ${ntwk-client}/ntwk-client.wasm
+            ${ntwk-sync}/ntwk-sync.wasm ${ntwk-peers}/ntwk-peers.wasm ${ntwk-client}/ntwk-client.wasm
         '';
       in
       {
         packages = {
-          inherit packr ntwk-compose ntwk-node ntwk-sync ntwk-causal ntwk-client ntwk-accepting ntwk-quorum ntwk-syncer;
+          inherit packr ntwk-compose ntwk-node ntwk-sync ntwk-peers ntwk-causal ntwk-client ntwk-accepting ntwk-quorum ntwk-syncer;
 
           # all of build/*.wasm in one folder
           default = pkgs.runCommand "ntwk" { } ''
             mkdir $out
-            cp ${ntwk-node}/*.wasm ${ntwk-sync}/*.wasm ${ntwk-causal}/*.wasm ${ntwk-client}/*.wasm ${ntwk-accepting}/*.wasm ${ntwk-quorum}/*.wasm ${ntwk-syncer}/*.wasm $out
+            cp ${ntwk-node}/*.wasm ${ntwk-sync}/*.wasm ${ntwk-peers}/*.wasm ${ntwk-causal}/*.wasm ${ntwk-client}/*.wasm ${ntwk-accepting}/*.wasm ${ntwk-quorum}/*.wasm ${ntwk-syncer}/*.wasm $out
           '';
         };
 

@@ -1,8 +1,9 @@
 //! ntwk's default syncer, for a host that wants its node synced without an app doing it.
 //!
-//! An actor composed of three packages (tools/compose.py): this entry, ntwk-sync (the protocol,
-//! sync/package) and ntwk-client (the node, client/). The entry owns the connections and the
-//! node's watch, and gives the protocol `ntwk:sync/app`: its key, its index and its policy.
+//! An actor composed of four packages (tools/compose.py): this entry, ntwk-sync (the protocol,
+//! sync/package), ntwk-peers (the connections, peers/) and ntwk-client (the node, client/). The entry
+//! hands Theater's tcp calls to ntwk-peers, owns the node's watch, and gives the protocol `ntwk:sync/app`:
+//! its key, its index and its policy.
 //!
 //! It proves itself with its node's own key, and shows peers my vouch for it (docs/NODE-KEYS.md): an
 //! event that says this node is mine, which it writes to the node each time it starts (the same one).
@@ -17,9 +18,6 @@
 //! `sha256:` on the way in to it, and get it back on the way out to the node. A scope's name is its
 //! ntwk's id, as bare as those, which is what apps' syncers call it too (sync/src/lib.rs). The index
 //! and the rules are by that name; the node and the host say an id whole.
-//!
-//! Connecting to a peer waits for it, and one actor drives every connection here, so it connects with
-//! `connect-async` and hears of the outcome in `on_connect`: a peer that doesn't answer holds up no other.
 //!
 //! The protocol calls back into this entry while it runs (for ids, events, the policy), so nothing
 //! here holds the state while it calls the protocol.
@@ -47,21 +45,6 @@ fn log(msg: String);
 #[import(module = "theater:simple/self", name = "self")]
 fn self_id() -> String;
 
-#[import(module = "theater:simple/tcp", name = "connect-async")]
-fn tcp_connect_async(address: String) -> Result<String, String>;
-#[import(module = "theater:simple/tcp", name = "listen")]
-fn tcp_listen(address: String) -> Result<String, String>;
-#[import(module = "theater:simple/tcp", name = "activate")]
-fn tcp_activate(conn: String) -> Result<(), String>;
-#[import(module = "theater:simple/tcp", name = "set-active")]
-fn tcp_set_active(conn: String, mode: String) -> Result<(), String>;
-#[import(module = "theater:simple/tcp", name = "set-write-timeout")]
-fn tcp_set_write_timeout(ms: u64) -> Result<(), String>;
-#[import(module = "theater:simple/tcp", name = "send")]
-fn tcp_send(conn: String, data: Value) -> Result<u64, String>;
-#[import(module = "theater:simple/tcp", name = "close")]
-fn tcp_close(conn: String) -> Result<(), String>;
-
 #[import(module = "theater:simple/keys", name = "sign")]
 fn key_sign(name: String, data: Vec<u8>) -> Result<String, String>;
 #[import(module = "theater:simple/random", name = "random-u64")]
@@ -69,18 +52,30 @@ fn random_u64() -> u64;
 #[import(module = "theater:simple/message-server-host", name = "register")]
 fn register() -> Result<(), String>;
 
-#[import(module = "ntwk:sync/protocol", name = "open")]
-fn sync_open(conn: String, initiator: bool) -> Value;
-#[import(module = "ntwk:sync/protocol", name = "closed")]
-fn sync_closed(conn: String) -> bool;
-#[import(module = "ntwk:sync/protocol", name = "receive")]
-fn sync_receive(conn: String, data: Value) -> Value;
-#[import(module = "ntwk:sync/protocol", name = "stored")]
-fn sync_stored(events: Value) -> Value;
-#[import(module = "ntwk:sync/protocol", name = "refresh")]
-fn sync_refresh() -> Value;
-#[import(module = "ntwk:sync/protocol", name = "peers")]
-fn sync_peers() -> Value;
+#[import(module = "ntwk:peers/connections", name = "setup")]
+fn peers_setup(listen: String) -> Result<(), String>;
+#[import(module = "ntwk:peers/connections", name = "add-peer")]
+fn peers_add(address: String) -> bool;
+#[import(module = "ntwk:peers/connections", name = "tick")]
+fn peers_tick() -> bool;
+#[import(module = "ntwk:peers/connections", name = "addresses")]
+fn peers_addresses() -> Value;
+#[import(module = "ntwk:peers/connections", name = "accepted")]
+fn peers_accepted(conn: String) -> Value;
+#[import(module = "ntwk:peers/connections", name = "connected")]
+fn peers_connected(conn: String, outcome: Value) -> Value;
+#[import(module = "ntwk:peers/connections", name = "received")]
+fn peers_received(conn: String, data: Value) -> Value;
+#[import(module = "ntwk:peers/connections", name = "closed")]
+fn peers_closed(conn: String) -> bool;
+#[import(module = "ntwk:peers/connections", name = "stored")]
+fn peers_stored(events: Value) -> Value;
+#[import(module = "ntwk:peers/connections", name = "refresh")]
+fn peers_refresh() -> Value;
+#[import(module = "ntwk:peers/connections", name = "peers")]
+fn peers_all() -> Value;
+#[import(module = "ntwk:peers/connections", name = "drop")]
+fn peers_drop(conn: String, why: String) -> Value;
 
 #[import(module = "ntwk:sync/identity", name = "vouch")]
 fn sync_vouch(file: Vec<u8>) -> Result<(), String>;
@@ -105,18 +100,6 @@ fn notification(message: Vec<u8>) -> Value;
 /// The person's key: one per key folder, so all my nodes are mine by it
 const PERSON: &str = "ntwk-me";
 
-/// How long a send may take. The protocol sends a peer only what it says it takes, which the sockets
-/// hold, so only one that doesn't say (from before that) and isn't reading gets here: while it does,
-/// every other peer waits, so it's soon dropped. Well under the 30 s a caller of this actor waits
-const SEND_MS: u64 = 10_000;
-
-struct Peer {
-    address: String,
-    conn: Option<String>,
-    /// the connect under way to it, by the id its outcome comes with
-    dialing: Option<String>,
-}
-
 struct State {
     /// whose node this is, by hex: the person's key
     me: String,
@@ -128,7 +111,6 @@ struct State {
     /// who each named machine syncs with, besides my own nodes
     rules: BTreeMap<String, BTreeSet<String>>,
     everything: bool,
-    peers: Vec<Peer>,
 }
 
 static STATE: StateCell<State> = StateCell::new();
@@ -216,57 +198,6 @@ fn sum(ids: &[&String]) -> String {
         }
     }
     acc.iter().map(|l| format!("{:016x}", l)).collect()
-}
-
-// ── the protocol's answers, on TCP ──────────────────────────────────────────
-
-/// Send what the protocol said to send, close what it said to close
-fn act(out: Value) {
-    let mut failed: Vec<String> = Vec::new();
-    for send in items(field(&out, "send").unwrap_or(&Value::Bool(false))) {
-        let conn = text(field(send, "conn"));
-        let data = field(send, "data").cloned().unwrap_or(Value::Bytes(Vec::new()));
-        if let Err(e) = tcp_send(conn.clone(), data) {
-            // part of a frame may have gone, so nothing can follow it
-            log(format!("ntwk-syncer: dropping {}: send: {}", conn, e));
-            failed.push(conn);
-        }
-    }
-    for close in items(field(&out, "close").unwrap_or(&Value::Bool(false))) {
-        let conn = text(field(close, "conn"));
-        log(format!("ntwk-syncer: dropping {}: {}", conn, text(field(close, "why"))));
-        failed.push(conn);
-    }
-    for conn in failed {
-        let _ = tcp_close(conn.clone());
-        sync_closed(conn.clone());
-        forget(&conn);
-    }
-}
-
-fn forget(conn: &str) {
-    STATE.with_mut(|st| {
-        for p in st.peers.iter_mut() {
-            if p.conn.as_deref() == Some(conn) {
-                p.conn = None;
-            }
-        }
-    });
-}
-
-/// Start connecting to every peer it isn't connected to, or connecting to. It doesn't wait: `on_connect`
-/// hears what came of each
-fn connect_all() {
-    let todo: Vec<String> = STATE.with(|st| st.peers.iter().filter(|p| p.conn.is_none() && p.dialing.is_none()).map(|p| p.address.clone()).collect());
-    for address in todo {
-        // refused outright: the next tick tries again
-        let Ok(id) = tcp_connect_async(address.clone()) else { continue };
-        STATE.with_mut(|st| {
-            if let Some(p) = st.peers.iter_mut().find(|p| p.address == address) {
-                p.dialing = Some(id);
-            }
-        });
-    }
 }
 
 // ── ntwk:sync/app: what the protocol asks of this syncer ────────────────────
@@ -400,14 +331,13 @@ fn setup(node: String, listen: String) -> Value {
         let bare = |key: &str| hex_of_key(key).map(|h| h.to_string()).ok_or_else(|| format!("{} isn't an ed25519 key", key));
         let (me, node) = (bare(&person_key(PERSON.to_string())?)?, bare(&text(field(&own, "key")))?);
         sync_vouch(node_vouch(PERSON.to_string())?)?;
-        STATE.set(State { me: me.clone(), node_name: text(field(&own, "name")), node: node.clone(), index: BTreeMap::new(), rules: BTreeMap::new(), everything: false, peers: Vec::new() });
+        STATE.set(State { me: me.clone(), node_name: text(field(&own, "name")), node: node.clone(), index: BTreeMap::new(), rules: BTreeMap::new(), everything: false });
         register()?;
         // every event, from the first: the index
         let every = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
         node_watch(self_id(), every, since)?;
-        tcp_set_write_timeout(SEND_MS)?;
-        tcp_listen(listen.clone()).map_err(|e| format!("listening on {}: {}", listen, e))?;
+        peers_setup(listen.clone())?;
         log(format!("ntwk-syncer: node {} of {} on {}", &node[..8], &me[..8], listen));
         Ok(Value::String(me))
     })();
@@ -423,41 +353,32 @@ fn sync(sm: String, keys: Vec<String>) -> Value {
         st.rules.entry(sm.clone()).or_default().extend(keys);
         st.index.entry(sm).or_default();
     });
-    act(sync_refresh());
+    peers_refresh();
     unit_ok()
 }
 
 #[export(name = "ntwk:sync/syncer.everything")]
 fn everything(on: bool) -> Value {
     STATE.with_mut(|st| st.everything = on);
-    act(sync_refresh());
+    peers_refresh();
     unit_ok()
 }
 
 #[export(name = "ntwk:sync/syncer.add-peer")]
 fn add_peer(address: String) -> Value {
-    let new = STATE.with_mut(|st| {
-        if st.peers.iter().any(|p| p.address == address) {
-            return false;
-        }
-        st.peers.push(Peer { address, conn: None, dialing: None });
-        true
-    });
-    if new {
-        connect_all();
-    }
+    peers_add(address);
     unit_ok()
 }
 
 #[export(name = "ntwk:sync/syncer.tick")]
 fn tick() -> Value {
-    connect_all();
+    peers_tick();
     unit_ok()
 }
 
 #[export(name = "ntwk:sync/syncer.status")]
 fn status() -> Value {
-    let peers = sync_peers();
+    let peers = peers_all();
     let describe = |conn: &str| match items(&peers).iter().find(|p| text(field(p, "conn")) == conn) {
         Some(p) => match field(p, "key") {
             Some(Value::Option { value: Some(k), .. }) => {
@@ -478,11 +399,15 @@ fn status() -> Value {
             };
             out.push_str(&format!("machine {} {} events{}\n", &sm[..16], ids.len(), with));
         }
-        for p in &st.peers {
-            out.push_str(&format!("peer {} {}\n", p.address, p.conn.as_deref().map(|c| describe(c)).unwrap_or_else(|| "not connected".to_string())));
-        }
         out
     });
+    for p in items(&peers_addresses()) {
+        let how = match field(p, "conn") {
+            Some(Value::Option { value: Some(c), .. }) => describe(&text(Some(c))),
+            _ => "not connected".to_string(),
+        };
+        out.push_str(&format!("peer {} {}\n", text(field(p, "address")), how));
+    }
     for p in items(&peers) {
         if matches!(field(p, "initiator"), Some(Value::Bool(false))) {
             out.push_str(&format!("incoming {}\n", describe(&text(field(p, "conn")))));
@@ -491,62 +416,39 @@ fn status() -> Value {
     answer(Ok(Value::String(out)), ValueType::String)
 }
 
+/// What the pack answers for a connection, as Theater is answered: what it did isn't needed here
+fn opened(r: Value) -> Value {
+    unit_answer(match r {
+        Value::Result { value: Err(e), .. } => Err(text(Some(&e))),
+        _ => Ok(()),
+    })
+}
+
 #[export(name = "theater:simple/tcp-client.handle-connection")]
 fn handle_connection(conn: String) -> Value {
-    if let Err(e) = tcp_activate(conn.clone()) {
-        return unit_answer(Err(e));
-    }
-    act(sync_open(conn.clone(), false));
-    unit_answer(tcp_set_active(conn, "active".to_string()))
+    opened(peers_accepted(conn))
 }
 
 #[export(name = "theater:simple/tcp-client.handle-connection-transfer")]
 fn handle_connection_transfer(conn: String) -> Value {
-    let _ = tcp_close(conn);
+    peers_drop(conn, "handed over, and this actor takes none".to_string());
     unit_ok()
 }
 
-/// What came of a connect `connect_all` started, by the id it was given. An error from here has Theater
-/// close the connection
 #[export(name = "theater:simple/tcp-client.on-connect")]
 fn on_connect(conn: String, outcome: Value) -> Value {
-    let up = matches!(outcome, Value::Result { value: Ok(_), .. });
-    let ours = STATE.with_mut(|st| match st.peers.iter_mut().find(|p| p.dialing.as_deref() == Some(conn.as_str())) {
-        Some(p) => {
-            p.dialing = None;
-            if up {
-                p.conn = Some(conn.clone());
-            }
-            true
-        }
-        None => false,
-    });
-    if !up {
-        // not up: the next tick tries again
-        return unit_ok();
-    }
-    if !ours {
-        return unit_answer(Err(format!("{}: not a connect of this syncer's", conn)));
-    }
-    act(sync_open(conn.clone(), true));
-    let r = tcp_set_active(conn.clone(), "active".to_string());
-    if r.is_err() {
-        sync_closed(conn.clone());
-        forget(&conn);
-    }
-    unit_answer(r)
+    opened(peers_connected(conn, outcome))
 }
 
 #[export(name = "theater:simple/tcp-client.on-data")]
 fn on_data(conn: String, data: Value) -> Value {
-    act(sync_receive(conn, data));
+    peers_received(conn, data);
     unit_ok()
 }
 
 #[export(name = "theater:simple/tcp-client.on-close")]
 fn on_close(conn: String, _reason: String) -> Value {
-    sync_closed(conn.clone());
-    forget(&conn);
+    peers_closed(conn);
     unit_ok()
 }
 
@@ -566,7 +468,7 @@ fn handle_send(message: Vec<u8>) -> Value {
         }
     });
     if !fresh.is_empty() {
-        act(sync_stored(Value::List { elem_type: ValueType::Record("stored-event".to_string()), items: fresh }));
+        peers_stored(Value::List { elem_type: ValueType::Record("stored-event".to_string()), items: fresh });
     }
     unit_ok()
 }
