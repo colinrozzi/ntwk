@@ -689,6 +689,9 @@ async fn an_address_that_doesnt_answer_holds_up_no_other() {
     for address in [&down.address, &also_down.address, &b.listen] {
         a.syncer.add_peer(address).await.unwrap();
     }
+    // the first try isn't over, and that shows
+    let status = a.syncer.status().await.unwrap();
+    assert!(status.contains(&format!("peer {} connecting\n", down.address)), "{status}");
     // a try takes 10 s: the one that's up would be connected to after both, and calls would wait as long. These
     // bounds leave room for a busy machine
     until_status(&a, 10, "connected to the one that's up", |s| s.contains(&format!("{} {} syncing", b.listen, &b.syncer.key()[..8]))).await;
@@ -710,7 +713,7 @@ async fn an_address_that_doesnt_answer_holds_up_no_other() {
     }
     assert!(slowest < Duration::from_secs(5), "an event and a call took {slowest:?}");
     let status = a.syncer.status().await.unwrap();
-    assert!(status.contains(&format!("peer {} not connected", down.address)), "{status}");
+    assert!(status.contains(&format!("peer {} not connected\n", down.address)), "{status}");
 }
 
 /// A peer that isn't up when it's listed is connected to once it is, and again after it goes
