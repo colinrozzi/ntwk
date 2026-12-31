@@ -33,7 +33,7 @@ fn tcp_set_active(conn: String, mode: String) -> Result<(), String>;
 #[import(module = "theater:simple/tcp", name = "set-write-timeout")]
 fn tcp_set_write_timeout(ms: u64) -> Result<(), String>;
 #[import(module = "theater:simple/tcp", name = "send")]
-fn tcp_send(conn: String, data: Vec<u8>) -> Result<u64, String>;
+fn tcp_send(conn: String, data: Value) -> Result<u64, String>;
 #[import(module = "theater:simple/tcp", name = "close")]
 fn tcp_close(conn: String) -> Result<(), String>;
 
@@ -42,7 +42,7 @@ fn sync_open(conn: String, initiator: bool) -> Value;
 #[import(module = "ntwk:sync/protocol", name = "closed")]
 fn sync_closed(conn: String) -> bool;
 #[import(module = "ntwk:sync/protocol", name = "receive")]
-fn sync_receive(conn: String, data: Vec<u8>) -> Value;
+fn sync_receive(conn: String, data: Value) -> Value;
 #[import(module = "ntwk:sync/protocol", name = "stored")]
 fn sync_stored(events: Value) -> Value;
 #[import(module = "ntwk:sync/protocol", name = "refresh")]
@@ -112,7 +112,7 @@ struct Done {
 }
 
 impl Done {
-    fn send(&mut self, conn: &str, data: Vec<u8>) {
+    fn send(&mut self, conn: &str, data: Value) {
         match tcp_send(conn.to_string(), data) {
             Ok(_) => self.sent += 1,
             // part of a frame may have gone, so nothing can follow it
@@ -134,7 +134,7 @@ impl Done {
             if self.dropped.contains(&conn) {
                 continue;
             }
-            let data = items(field(m, "data")).iter().filter_map(|x| if let Value::U8(b) = x { Some(*b) } else { None }).collect();
+            let data = field(m, "data").cloned().unwrap_or(Value::Bytes(Vec::new()));
             self.send(&conn, data);
         }
         for c in items(field(&out, "close")) {
@@ -278,7 +278,7 @@ fn connected(conn: String, outcome: Value) -> Value {
 }
 
 #[export(name = "ntwk:peers/connections.received")]
-fn received(conn: String, data: Vec<u8>) -> Value {
+fn received(conn: String, data: Value) -> Value {
     Done::default().act(sync_receive(conn, data)).value()
 }
 
@@ -299,7 +299,7 @@ fn refresh() -> Value {
 }
 
 #[export(name = "ntwk:peers/connections.send")]
-fn send(conn: String, data: Vec<u8>) -> Value {
+fn send(conn: String, data: Value) -> Value {
     let mut done = Done::default();
     done.send(&conn, data);
     done.value()

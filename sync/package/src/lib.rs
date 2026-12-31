@@ -36,11 +36,11 @@ fn app_fingerprints(scope: String, prefixes: Vec<String>) -> Value;
 #[import(module = "ntwk:sync/app", name = "in-scopes")]
 fn app_in_scopes(scopes: Vec<String>, ids: Vec<String>) -> Vec<String>;
 #[import(module = "ntwk:sync/app", name = "scopes-of")]
-fn app_scopes_of(text: Vec<u8>) -> Vec<String>;
+fn app_scopes_of(text: Value) -> Vec<String>;
 #[import(module = "ntwk:sync/app", name = "get")]
 fn app_get(ids: Vec<String>) -> Value;
 #[import(module = "ntwk:sync/app", name = "admit")]
-fn app_admit(file: Vec<u8>) -> Result<String, String>;
+fn app_admit(file: Value) -> Result<String, String>;
 
 fn field<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
     match v {
@@ -50,10 +50,7 @@ fn field<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
 }
 
 fn as_bytes(v: &Value) -> Option<Vec<u8>> {
-    match v {
-        Value::List { items, .. } => items.iter().map(|x| if let Value::U8(b) = x { Some(*b) } else { None }).collect(),
-        _ => None,
-    }
+    v.as_bytes().map(|b| b.into_owned())
 }
 
 fn items(v: Value) -> Vec<Value> {
@@ -109,7 +106,7 @@ impl App for Linked {
         app_in_scopes(scopes.to_vec(), ids.to_vec())
     }
     fn scopes_of(&self, text: &[u8]) -> Vec<String> {
-        app_scopes_of(text.to_vec())
+        app_scopes_of(Value::Bytes(text.to_vec()))
     }
     fn get(&mut self, ids: &[String]) -> Vec<(String, Vec<u8>)> {
         items(app_get(ids.to_vec()))
@@ -121,7 +118,7 @@ impl App for Linked {
             .collect()
     }
     fn admit(&mut self, file: &[u8]) -> Result<String, String> {
-        app_admit(file.to_vec())
+        app_admit(Value::Bytes(file.to_vec()))
     }
 }
 
@@ -155,7 +152,7 @@ fn strings(v: &[String]) -> Value {
 }
 
 fn out(o: Out) -> Value {
-    let send = o.send.into_iter().map(|(c, d)| rec("send", vec![("conn", s(&c)), ("data", Value::List { elem_type: ValueType::U8, items: d.into_iter().map(Value::U8).collect() })])).collect();
+    let send = o.send.into_iter().map(|(c, d)| rec("send", vec![("conn", s(&c)), ("data", Value::Bytes(d))])).collect();
     let close = o.close.into_iter().map(|(c, w)| rec("close", vec![("conn", s(&c)), ("why", s(&w))])).collect();
     rec("out", vec![("send", list("send", send)), ("close", list("close", close))])
 }

@@ -250,6 +250,21 @@ anything that reads the folder goes on working.
 
 *Decided in building, ticket t-1900a8782df3 (2026-12-31).*
 
+## An event's bytes are one buffer, everywhere
+
+Bytes cross between a node, its packs and the host as one `Value::Bytes`, never as a `Value` for each byte.
+
+**Why:** each byte as a `Value` is dozens of bytes, and an actor's memory never shrinks. So a node and its
+syncer kept about 400 MB for having once synced events of 900 KB, and test runs of a few nodes were killed at
+8 GB.
+
+**So:** every guest is on packr-guest 0.25 or later, which decodes a `list<u8>` to one buffer. What may be as
+large as an event is an argument of type `Value` in an `#[import]`, given `Value::Bytes(..)`: packr still turns
+a `Vec<u8>` argument into a `Value` for each byte. Bytes are read with `Value::as_bytes()`: a `match` on
+`Value::List` finds none. `syncer/tests/memory.rs` holds two nodes to it.
+
+*Decided in building, ticket t-35aca3f83aad (2026-12-31).*
+
 ## Names
 
 Inside ntwk's world, drop the `ntwk-` prefix: in prose, packages, actors and state machine

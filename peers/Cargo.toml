@@ -10,7 +10,7 @@ description = "The connections of an actor that syncs, as a pack: connecting, ac
 crate-type = ["cdylib"]
 
 [dependencies]
-packr-guest = "0.24"
+packr-guest = "0.26"
 theater-guest = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 
 [profile.release]

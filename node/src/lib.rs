@@ -51,7 +51,7 @@ fn key_public(name: String) -> Result<String, String>;
 fn fs_read(path: String) -> Value;
 
 #[import(module = "theater:simple/filesystem", name = "write-file")]
-fn fs_write(path: String, content: Vec<u8>) -> Value;
+fn fs_write(path: String, content: Value) -> Value;
 
 #[import(module = "theater:simple/filesystem", name = "append-file")]
 fn fs_append(path: String, content: Vec<u8>) -> Value;
@@ -140,7 +140,7 @@ fn s(v: &str) -> Value {
 }
 
 fn bytes(b: &[u8]) -> Value {
-    Value::List { elem_type: ValueType::U8, items: b.iter().map(|&x| Value::U8(x)).collect() }
+    Value::Bytes(b.to_vec())
 }
 
 fn strings(v: &[String]) -> Value {
@@ -209,10 +209,7 @@ fn field<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
 }
 
 fn as_bytes(v: &Value) -> Option<Vec<u8>> {
-    match v {
-        Value::List { items, .. } => items.iter().map(|x| if let Value::U8(b) = x { Some(*b) } else { None }).collect(),
-        _ => None,
-    }
+    v.as_bytes().map(|b| b.into_owned())
 }
 
 fn as_strings(v: &Value) -> Option<Vec<String>> {
@@ -304,7 +301,7 @@ fn own_key() -> Result<NodeKey, String> {
             // that's taken. The key first, then the file: a crash between leaves a key nobody uses
             let name = format!("ntwk-node-{}", self_id());
             let hex = key_new(name.clone())?;
-            fs_ok(&fs_write("key".to_string(), format!("{}\n", name).into_bytes())).map_err(|e| format!("writing the file `key`: {}", e))?;
+            fs_ok(&fs_write("key".to_string(), Value::Bytes(format!("{}\n", name).into_bytes()))).map_err(|e| format!("writing the file `key`: {}", e))?;
             (name, hex)
         }
     };
@@ -418,7 +415,7 @@ fn admit(event: Value) -> Value {
     // again, never a log line with no event
     let mut file = sig.to_vec();
     file.extend_from_slice(&text);
-    if let Err(e) = fs_ok(&fs_write(format!("events/{}", id), file)) {
+    if let Err(e) = fs_ok(&fs_write(format!("events/{}", id), Value::Bytes(file))) {
         return bad(format!("storing it failed: {}", e));
     }
     if let Err(e) = fs_ok(&fs_append("log".to_string(), log_line(&core).into_bytes())) {

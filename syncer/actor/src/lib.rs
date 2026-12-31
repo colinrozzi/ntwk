@@ -65,7 +65,7 @@ fn peers_accepted(conn: String) -> Value;
 #[import(module = "ntwk:peers/connections", name = "connected")]
 fn peers_connected(conn: String, outcome: Value) -> Value;
 #[import(module = "ntwk:peers/connections", name = "received")]
-fn peers_received(conn: String, data: Vec<u8>) -> Value;
+fn peers_received(conn: String, data: Value) -> Value;
 #[import(module = "ntwk:peers/connections", name = "closed")]
 fn peers_closed(conn: String) -> bool;
 #[import(module = "ntwk:peers/connections", name = "stored")]
@@ -89,7 +89,7 @@ fn node_use(node: String) -> Result<(), String>;
 #[import(module = "ntwk:client/node", name = "key")]
 fn person_key(name: String) -> Result<String, String>;
 #[import(module = "ntwk:client/node", name = "admit")]
-fn node_admit(file: Vec<u8>) -> Result<String, String>;
+fn node_admit(file: Value) -> Result<String, String>;
 #[import(module = "ntwk:client/node", name = "files")]
 fn node_files(ids: Vec<String>) -> Value;
 #[import(module = "ntwk:client/node", name = "watch")]
@@ -307,7 +307,7 @@ fn app_get(ids: Vec<String>) -> Value {
 }
 
 #[export(name = "ntwk:sync/app.admit")]
-fn app_admit(file: Vec<u8>) -> Result<String, String> {
+fn app_admit(file: Value) -> Result<String, String> {
     let id = node_admit(file)?;
     hex_of_id(&id).map(|h| h.to_string()).ok_or_else(|| format!("admit: {} isn't an id", id))
 }
@@ -441,7 +441,7 @@ fn on_connect(conn: String, outcome: Value) -> Value {
 }
 
 #[export(name = "theater:simple/tcp-client.on-data")]
-fn on_data(conn: String, data: Vec<u8>) -> Value {
+fn on_data(conn: String, data: Value) -> Value {
     peers_received(conn, data);
     unit_ok()
 }

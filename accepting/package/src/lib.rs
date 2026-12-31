@@ -92,7 +92,7 @@ fn own_key() -> Result<(String, String), String> {
 /// The texts of the events the node holds, of these ids
 fn read(ids: Vec<String>) -> Result<Vec<Vec<u8>>, String> {
     let files = ok(node_files(ids))?;
-    let bytes = |f: &Value| items(field(f, "file")).iter().skip(64).filter_map(|b| if let Value::U8(b) = b { Some(*b) } else { None }).collect();
+    let bytes = |f: &Value| field(f, "file").and_then(|v| v.as_bytes()).and_then(|b| b.get(64..).map(|t| t.to_vec())).unwrap_or_default();
     Ok(items(Some(&files)).iter().map(bytes).collect())
 }
 

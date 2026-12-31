@@ -35,10 +35,7 @@ fn finals(input: String, rules: String) -> Value;
 fn write(input: String, rules: String) -> Value;
 
 fn bytes(v: Value) -> Vec<u8> {
-    match v {
-        Value::List { items, .. } => items.into_iter().filter_map(|b| if let Value::U8(b) = b { Some(b) } else { None }).collect(),
-        _ => Vec::new(),
-    }
+    v.as_bytes().map(|b| b.into_owned()).unwrap_or_default()
 }
 
 #[export(name = "test:actor/all.call")]
