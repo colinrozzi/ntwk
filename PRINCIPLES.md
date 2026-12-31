@@ -65,11 +65,22 @@ one person's.
 bound on each send is the fallback, for a peer too old to say, and a connection a send failed on is closed.
 Anything new that waits on a peer inside an actor's call has to be bounded too.
 
+Nor does that actor wait to be connected: it connects with Theater's `tcp.connect-async`, and hears what came of
+it as an event. `tcp.connect` waits up to 10 s for an address that doesn't answer, so a machine that was off
+stopped the app that long at each try, and two of them for good.
+
 A bound alone was rejected: it cuts off a slow peer that's fine, and two nodes that each have a lot for the
 other would cut each other off again and again. So was a queue in Theater's `send`: it would hold a peer's
 whole backlog in memory, where here it's ids.
 
-*Decided in building, ticket t-bcb3f6823637 (2026-12-29).*
+For connecting, a dialer was built and not taken (ntwk PR 23): an actor of its own for each peer, that connects
+and hands the connection over. Colin chose the async connector instead: "I'm happy with an async connector".
+
+A tighter bound on `tcp.connect` was rejected in building: it still stops everyone, for each address that's down
+and at each try.
+
+*Decided in building, ticket t-bcb3f6823637 (2026-12-29). Connecting: the async connector decided by Colin 2026-12-30
+(tickets t-6bf7cecab0bd, t-a5909d583233), the rest in building.*
 
 ## Apps compute state
 

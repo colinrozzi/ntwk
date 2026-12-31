@@ -79,7 +79,7 @@ imports {
         self: func() -> string,
     }
     theater:simple/tcp {
-        connect: func(address: string) -> result<string, string>,
+        connect-async: func(address: string) -> result<string, string>,
         listen: func(address: string) -> result<string, string>,
         activate: func(connection-id: string) -> result<_, string>,
         set-active: func(connection-id: string, mode: string) -> result<_, string>,
@@ -149,19 +149,20 @@ exports {
     // once: the node to sync, and where to listen for peers. Answers whose node it is, by the
     // person's key (64 hex): what someone else names to sync with it
     ntwk:sync/syncer.setup: func(node: string, listen: string) -> result<string, string>,
-    // a peer to stay connected to, as host:port
+    // a peer to stay connected to, as host:port. It answers before it's connected
     ntwk:sync/syncer.add-peer: func(address: string) -> result<_, string>,
     // sync a state machine with the nodes of these keys, and with my own nodes
     ntwk:sync/syncer.sync: func(sm: string, keys: list<string>) -> result<_, string>,
     // sync every state machine with my own nodes, taking up any they have
     ntwk:sync/syncer.everything: func(on: bool) -> result<_, string>,
-    // connect to the peers it isn't connected to: the host calls it every few seconds
+    // start connecting to the peers it isn't connected to: the host calls it every few seconds
     ntwk:sync/syncer.tick: func() -> result<_, string>,
     // a line per peer
     ntwk:sync/syncer.status: func() -> result<string, string>,
 
     theater:simple/tcp-client.handle-connection: func(connection-id: string) -> result<_, string>,
     theater:simple/tcp-client.handle-connection-transfer: func(connection-id: string) -> result<_, string>,
+    theater:simple/tcp-client.on-connect: func(connection-id: string, outcome: result<_, string>) -> result<_, string>,
     theater:simple/tcp-client.on-data: func(connection-id: string, data: list<u8>) -> result<_, string>,
     theater:simple/tcp-client.on-close: func(connection-id: string, reason: string) -> result<_, string>,
 

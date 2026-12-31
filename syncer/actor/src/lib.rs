@@ -18,6 +18,9 @@
 //! ntwk's id, as bare as those, which is what apps' syncers call it too (sync/src/lib.rs). The index
 //! and the rules are by that name; the node and the host say an id whole.
 //!
+//! Connecting to a peer waits for it, and one actor drives every connection here, so it connects with
+//! `connect-async` and hears of the outcome in `on_connect`: a peer that doesn't answer holds up no other.
+//!
 //! The protocol calls back into this entry while it runs (for ids, events, the policy), so nothing
 //! here holds the state while it calls the protocol.
 
@@ -44,8 +47,8 @@ fn log(msg: String);
 #[import(module = "theater:simple/self", name = "self")]
 fn self_id() -> String;
 
-#[import(module = "theater:simple/tcp", name = "connect")]
-fn tcp_connect(address: String) -> Result<String, String>;
+#[import(module = "theater:simple/tcp", name = "connect-async")]
+fn tcp_connect_async(address: String) -> Result<String, String>;
 #[import(module = "theater:simple/tcp", name = "listen")]
 fn tcp_listen(address: String) -> Result<String, String>;
 #[import(module = "theater:simple/tcp", name = "activate")]
@@ -110,6 +113,8 @@ const SEND_MS: u64 = 10_000;
 struct Peer {
     address: String,
     conn: Option<String>,
+    /// the connect under way to it, by the id its outcome comes with
+    dialing: Option<String>,
 }
 
 struct State {
@@ -253,23 +258,18 @@ fn forget(conn: &str) {
     });
 }
 
-/// Connect to every peer it isn't connected to
+/// Start connecting to every peer it isn't connected to, or connecting to. It doesn't wait: `on_connect`
+/// hears what came of each
 fn connect_all() {
-    let todo: Vec<String> = STATE.with(|st| st.peers.iter().filter(|p| p.conn.is_none()).map(|p| p.address.clone()).collect());
+    let todo: Vec<String> = STATE.with(|st| st.peers.iter().filter(|p| p.conn.is_none() && p.dialing.is_none()).map(|p| p.address.clone()).collect());
     for address in todo {
-        // not up: the next tick tries again
-        let Ok(conn) = tcp_connect(address.clone()) else { continue };
+        // refused outright: the next tick tries again
+        let Ok(id) = tcp_connect_async(address.clone()) else { continue };
         STATE.with_mut(|st| {
             if let Some(p) = st.peers.iter_mut().find(|p| p.address == address) {
-                p.conn = Some(conn.clone());
+                p.dialing = Some(id);
             }
         });
-        act(sync_open(conn.clone(), true));
-        if let Err(e) = tcp_set_active(conn.clone(), "active".to_string()) {
-            log(format!("ntwk-syncer: {}: {}", address, e));
-            sync_closed(conn.clone());
-            forget(&conn);
-        }
     }
 }
 
@@ -444,7 +444,7 @@ fn add_peer(address: String) -> Value {
         if st.peers.iter().any(|p| p.address == address) {
             return false;
         }
-        st.peers.push(Peer { address, conn: None });
+        st.peers.push(Peer { address, conn: None, dialing: None });
         true
     });
     if new {
@@ -508,6 +508,37 @@ fn handle_connection(conn: String) -> Value {
 fn handle_connection_transfer(conn: String) -> Value {
     let _ = tcp_close(conn);
     unit_ok()
+}
+
+/// What came of a connect `connect_all` started, by the id it was given. An error from here has Theater
+/// close the connection
+#[export(name = "theater:simple/tcp-client.on-connect")]
+fn on_connect(conn: String, outcome: Value) -> Value {
+    let up = matches!(outcome, Value::Result { value: Ok(_), .. });
+    let ours = STATE.with_mut(|st| match st.peers.iter_mut().find(|p| p.dialing.as_deref() == Some(conn.as_str())) {
+        Some(p) => {
+            p.dialing = None;
+            if up {
+                p.conn = Some(conn.clone());
+            }
+            true
+        }
+        None => false,
+    });
+    if !up {
+        // not up: the next tick tries again
+        return unit_ok();
+    }
+    if !ours {
+        return unit_answer(Err(format!("{}: not a connect of this syncer's", conn)));
+    }
+    act(sync_open(conn.clone(), true));
+    let r = tcp_set_active(conn.clone(), "active".to_string());
+    if r.is_err() {
+        sync_closed(conn.clone());
+        forget(&conn);
+    }
+    unit_answer(r)
 }
 
 #[export(name = "theater:simple/tcp-client.on-data")]
