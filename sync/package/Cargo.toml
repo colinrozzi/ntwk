@@ -2,7 +2,7 @@
 name = "ntwk-sync-package"
 version = "0.1.0"
 edition = "2021"
-description = "ntwk-sync as a packr package: link it into an actor that provides ntwk:sync/app"
+description = "ntwk-sync as a pack: link it into an actor that provides ntwk:sync/app"
 
 [workspace]
 

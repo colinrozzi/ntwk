@@ -2,7 +2,7 @@
 name = "ntwk-quorum-package"
 version = "0.1.0"
 edition = "2021"
-description = "ntwk-quorum as a packr package: what enough member nodes accepted is final, and written"
+description = "ntwk-quorum as a pack: what enough member nodes accepted is final, and written"
 
 [workspace]
 

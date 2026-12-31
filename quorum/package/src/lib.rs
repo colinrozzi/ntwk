@@ -1,4 +1,4 @@
-//! ntwk-quorum as a packr package: reads the members' accepts from a node, through ntwk-client, and writes the
+//! ntwk-quorum as a pack: reads the members' accepts from a node, through ntwk-client, and writes the
 //! consensus ntwk. See quorum.pact.
 
 #![no_std]

@@ -25,7 +25,7 @@
 //! event <the event>
 //! ```
 //!
-//! No I/O here: `package/` is this as a packr package, which reads the accepts from a node and writes the rest.
+//! No I/O here: `package/` is this as a pack, which reads the accepts from a node and writes the rest.
 
 #![no_std]
 

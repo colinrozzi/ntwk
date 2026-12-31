@@ -1,4 +1,4 @@
-//! ntwk-client: an app's client of its node, as a packr package. See client.pact.
+//! ntwk-client: an app's client of its node, as a pack. See client.pact.
 
 #![no_std]
 

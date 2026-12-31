@@ -1,4 +1,4 @@
-//! ntwk-sync as a packr package: the protocol (../src/lib.rs) behind the pact interface
+//! ntwk-sync as a pack: the protocol (../src/lib.rs) behind the pact interface
 //! `ntwk:sync/protocol`, its App the imported interface `ntwk:sync/app`. See sync.pact.
 
 #![no_std]

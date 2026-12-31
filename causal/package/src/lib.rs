@@ -1,4 +1,4 @@
-//! ntwk-causal as a packr package: causal delivery (../src/lib.rs) behind the pact interface
+//! ntwk-causal as a pack: causal delivery (../src/lib.rs) behind the pact interface
 //! `ntwk:causal/delivery`, for any number of ntwks. See causal.pact.
 
 #![no_std]

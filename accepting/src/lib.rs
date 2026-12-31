@@ -17,7 +17,7 @@
 //! Nothing else is in them, so what a node writes follows from its key, the rules and the input alone:
 //! written again, in whatever order, they're the same events.
 //!
-//! `package/` is this as a packr package, which writes them.
+//! `package/` is this as a pack, which writes them.
 
 #![no_std]
 

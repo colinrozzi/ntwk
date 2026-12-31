@@ -2,7 +2,7 @@
 name = "ntwk-accepting-package"
 version = "0.1.0"
 edition = "2021"
-description = "ntwk-accepting as a packr package: writes what a state machine accepts, through ntwk-client"
+description = "ntwk-accepting as a pack: writes what a state machine accepts, through ntwk-client"
 
 [workspace]
 

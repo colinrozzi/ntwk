@@ -2,7 +2,7 @@
 name = "ntwk-client"
 version = "0.1.0"
 edition = "2021"
-description = "A node's client, as a packr package: talk to an ntwk node, read and write events"
+description = "A node's client, as a pack: talk to an ntwk node, read and write events"
 
 [workspace]
 

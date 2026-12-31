@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compose packr packages into one actor: the entry first, then the packages it's made with.
+"""Compose packs into one actor: the entry first, then the packages it's made with.
 
     compose.py -o actor.wasm entry.wasm package.wasm...
 
