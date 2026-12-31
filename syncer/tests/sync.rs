@@ -68,7 +68,7 @@ fn event(k: &SigningKey, ntwk: Option<&str>, body: &str) -> (String, Vec<u8>, Ve
 }
 
 fn bytes(b: &[u8]) -> Value {
-    Value::List { elem_type: ValueType::U8, items: b.iter().map(|&x| Value::U8(x)).collect() }
+    Value::Bytes(b.to_vec())
 }
 
 impl Peer {

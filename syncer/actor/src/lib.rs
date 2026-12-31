@@ -58,7 +58,7 @@ fn tcp_set_active(conn: String, mode: String) -> Result<(), String>;
 #[import(module = "theater:simple/tcp", name = "set-write-timeout")]
 fn tcp_set_write_timeout(ms: u64) -> Result<(), String>;
 #[import(module = "theater:simple/tcp", name = "send")]
-fn tcp_send(conn: String, data: Vec<u8>) -> Result<u64, String>;
+fn tcp_send(conn: String, data: Value) -> Result<u64, String>;
 #[import(module = "theater:simple/tcp", name = "close")]
 fn tcp_close(conn: String) -> Result<(), String>;
 
@@ -74,7 +74,7 @@ fn sync_open(conn: String, initiator: bool) -> Value;
 #[import(module = "ntwk:sync/protocol", name = "closed")]
 fn sync_closed(conn: String) -> bool;
 #[import(module = "ntwk:sync/protocol", name = "receive")]
-fn sync_receive(conn: String, data: Vec<u8>) -> Value;
+fn sync_receive(conn: String, data: Value) -> Value;
 #[import(module = "ntwk:sync/protocol", name = "stored")]
 fn sync_stored(events: Value) -> Value;
 #[import(module = "ntwk:sync/protocol", name = "refresh")]
@@ -94,7 +94,7 @@ fn node_use(node: String) -> Result<(), String>;
 #[import(module = "ntwk:client/node", name = "key")]
 fn person_key(name: String) -> Result<String, String>;
 #[import(module = "ntwk:client/node", name = "admit")]
-fn node_admit(file: Vec<u8>) -> Result<String, String>;
+fn node_admit(file: Value) -> Result<String, String>;
 #[import(module = "ntwk:client/node", name = "files")]
 fn node_files(ids: Vec<String>) -> Value;
 #[import(module = "ntwk:client/node", name = "watch")]
@@ -168,10 +168,6 @@ fn text(v: Option<&Value>) -> String {
     }
 }
 
-fn as_bytes(v: &Value) -> Vec<u8> {
-    items(v).iter().filter_map(|x| if let Value::U8(b) = x { Some(*b) } else { None }).collect()
-}
-
 fn answer(r: Result<Value, String>, ok_type: ValueType) -> Value {
     match r {
         Ok(v) => Value::Result { ok_type, err_type: ValueType::String, value: Ok(Box::new(v)) },
@@ -229,7 +225,7 @@ fn act(out: Value) {
     let mut failed: Vec<String> = Vec::new();
     for send in items(field(&out, "send").unwrap_or(&Value::Bool(false))) {
         let conn = text(field(send, "conn"));
-        let data = field(send, "data").map(as_bytes).unwrap_or_default();
+        let data = field(send, "data").cloned().unwrap_or(Value::Bytes(Vec::new()));
         if let Err(e) = tcp_send(conn.clone(), data) {
             // part of a frame may have gone, so nothing can follow it
             log(format!("ntwk-syncer: dropping {}: send: {}", conn, e));
@@ -380,7 +376,7 @@ fn app_get(ids: Vec<String>) -> Value {
 }
 
 #[export(name = "ntwk:sync/app.admit")]
-fn app_admit(file: Vec<u8>) -> Result<String, String> {
+fn app_admit(file: Value) -> Result<String, String> {
     let id = node_admit(file)?;
     hex_of_id(&id).map(|h| h.to_string()).ok_or_else(|| format!("admit: {} isn't an id", id))
 }
@@ -542,7 +538,7 @@ fn on_connect(conn: String, outcome: Value) -> Value {
 }
 
 #[export(name = "theater:simple/tcp-client.on-data")]
-fn on_data(conn: String, data: Vec<u8>) -> Value {
+fn on_data(conn: String, data: Value) -> Value {
     act(sync_receive(conn, data));
     unit_ok()
 }

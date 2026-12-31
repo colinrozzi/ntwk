@@ -114,14 +114,11 @@ fn s(x: &str) -> Value {
 }
 
 fn bytes(b: &[u8]) -> Value {
-    Value::List { elem_type: ValueType::U8, items: b.iter().map(|&x| Value::U8(x)).collect() }
+    Value::Bytes(b.to_vec())
 }
 
 fn as_bytes(v: &Value) -> Option<Vec<u8>> {
-    match v {
-        Value::List { items, .. } => items.iter().map(|x| if let Value::U8(b) = x { Some(*b) } else { None }).collect(),
-        _ => None,
-    }
+    v.as_bytes().map(|b| b.into_owned())
 }
 
 fn field<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
