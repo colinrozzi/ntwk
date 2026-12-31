@@ -33,12 +33,6 @@ record node-key {
     key: string,
 }
 
-record listed {
-    ids: list<string>,
-    last: u64,
-    more: bool,
-}
-
 imports {
     // ntwk-client's, whole (an import names a whole interface: client/client.pact)
     ntwk:client/node {
@@ -54,10 +48,6 @@ imports {
     ntwk:client/identity {
         node-key: func() -> result<node-key, string>,
         vouch: func(person: string) -> result<list<u8>, string>,
-    }
-    ntwk:client/store {
-        has: func(ids: list<string>) -> result<list<bool>, string>,
-        list: func(ntwk: string, after: u64) -> result<listed, string>,
     }
     ntwk:accepting/output {
         accept: func(input: string, rules: string, events: list<accepted>) -> result<string, string>,
