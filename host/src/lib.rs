@@ -61,6 +61,7 @@ pub struct Builder {
     rx: mpsc::UnboundedReceiver<TheaterCommand>,
     registry: HandlerRegistry,
     router: MessageRouter,
+    show_logs: bool,
 }
 
 impl Builder {
@@ -76,7 +77,6 @@ impl Builder {
         let (tx, rx) = mpsc::unbounded_channel();
         let router = MessageRouter::new();
         let mut registry = HandlerRegistry::new();
-        registry.register(SelfHandler::new(SelfHostConfig {}, tx.clone(), None));
         registry.register(FileSystemHandler::new(
             FileSystemHandlerConfig { path: Some(home.clone()), new_dir: None, allowed_commands: None },
             None,
@@ -85,12 +85,19 @@ impl Builder {
         registry.register(RpcHandler::new(tx.clone()));
         registry.register(KeysHandler::new(KeysHandlerConfig { dir: Some(keys.clone()) }));
         registry.register(RandomHandler::new(RandomHandlerConfig::default()));
-        Builder { home, keys, tx, rx, registry, router }
+        Builder { home, keys, tx, rx, registry, router, show_logs: true }
     }
 
     /// Another handler, for the actors that ask for it (tcp, runtime, ...)
     pub fn handler<H: Handler>(mut self, h: H) -> Self {
         self.registry.register(h);
+        self
+    }
+
+    /// Whether what actors log is printed, on stdout. It is unless you say otherwise: a command whose
+    /// stdout is its answer wants it off
+    pub fn show_logs(mut self, show: bool) -> Self {
+        self.show_logs = show;
         self
     }
 
@@ -104,7 +111,8 @@ impl Builder {
         for p in [self.home.join("node"), self.keys.clone()] {
             std::fs::create_dir_all(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         }
-        let Builder { home, tx, rx, registry, router, .. } = self;
+        let Builder { home, tx, rx, mut registry, router, show_logs, .. } = self;
+        registry.prepend(SelfHandler::new(SelfHostConfig {}, tx.clone(), None).with_show_logs(show_logs));
         let tx_rt = tx.clone();
         tokio::spawn(async move {
             match theater::theater_runtime::TheaterRuntime::new(tx_rt, rx, registry, Arc::new(ResourceCache::new()), theater_native::TokioSpawn).await {
