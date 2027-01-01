@@ -73,7 +73,11 @@ ntwk join <name> <chat id>   name a chat someone gave you
 ntwk chats                   your chats
 ntwk sync                    this node's syncer: your key, the node's, its machines and peers
 ntwk sync <sm> [key...]      sync a state machine with your own nodes, and with these people's, by key
-ntwk peer <host:port>        connect to a node elsewhere (it must sync something with this one too)
+ntwk key                     this node's key: the line that lets it connect to another, for a file in its peers folder
+ntwk peer <host:port> [key]  connect to a node elsewhere (it must sync something with this one too), encrypted if you
+                             give its key, as `ntwk key` prints it there. Until this node stops: a file in the
+                             peers folder is for good
+ntwk peer <key>              let the node with this key connect here, encrypted
 ";
 
 static NODE: StateCell<String> = StateCell::new();

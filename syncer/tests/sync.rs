@@ -245,6 +245,9 @@ impl ntwk_sync::App for App {
         self.nonces += 1;
         format!("{:032x}", self.nonces)
     }
+    fn random(&mut self) -> Result<[u8; 32], String> {
+        Err("it connects in plain".to_string())
+    }
     fn knows(&self, key: &str) -> bool {
         key == self.key()
     }
@@ -323,7 +326,7 @@ async fn an_apps_syncer_and_this_one_name_a_ntwk_the_same() {
 
     let mut sync = ntwk_sync::Sync::new();
     let mut conn = TcpStream::connect(&a.listen).await.unwrap();
-    for (_, bytes) in sync.open(&mut app, "syncer", true).send {
+    for (_, bytes) in sync.open(&mut app, "syncer", true, &[]).send {
         conn.write_all(&bytes).await.unwrap();
     }
     // the syncer's ntwk reaches the app, and the app's the syncer's node
@@ -531,7 +534,7 @@ async fn stops_reading(keys: &std::path::Path, to: &Peer, before: bool) -> TcpSt
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.set_recv_buffer_size(16 << 10).unwrap();
     let mut conn = socket.connect(to.listen.parse().unwrap()).await.unwrap();
-    let mut out = sync.open(&mut app, "k", true);
+    let mut out = sync.open(&mut app, "k", true, &[]);
     let mut buf = vec![0; 64 << 10];
     loop {
         let bytes: Vec<u8> = out.send.into_iter().flat_map(|(_, b)| b).collect();

@@ -14,10 +14,19 @@ record close {
     why: string,
 }
 
-// what to do after a call: bytes to send, connections to close
+// a frame that isn't the protocol's: the app's own
+record frame {
+    conn: string,
+    // whether the peer had proved its key when it said this. On an encrypted connection, always
+    proved: bool,
+    data: list<u8>,
+}
+
+// what to do after a call: bytes to send, connections to close, and the frames that are the app's
 record out {
     send: list<send>,
     close: list<close>,
+    frames: list<frame>,
 }
 
 record peer {
@@ -27,6 +36,7 @@ record peer {
     initiator: bool,
     // the scopes active on the connection
     scopes: list<string>,
+    encrypted: bool,
 }
 
 // an event the node stored, and the scopes it belongs to
@@ -49,10 +59,12 @@ record event-file {
 imports {
     // what the protocol needs of the app it runs for
     ntwk:sync/app {
-        // the key this side proves itself with (64 hex), a signature by it, a fresh nonce (hex)
+        // the key this side proves itself with (64 hex), a signature by it, a fresh nonce (hex), and 32 fresh
+        // random bytes, which an encrypted connection's key is made of
         key: func() -> string,
         sign: func(data: list<u8>) -> result<list<u8>, string>,
         nonce: func() -> string,
+        random: func() -> result<list<u8>, string>,
         // may a peer with this key connect; the scopes this side syncs with it; a peer offered a
         // scope this side doesn't: take it up? (then offer must include it). A ntwk's scope is its id's
         // 64 hex, without the sha256:, as event ids are here
@@ -72,12 +84,20 @@ imports {
 }
 
 exports {
-    // a connection opened, by this side (initiator) or the other: answers the hello
-    ntwk:sync/protocol.open: func(conn: string, initiator: bool) -> out,
+    // the keys (64 hex) of the nodes that may connect here encrypted: these and no others, from now on. One
+    // that's connected so with another is closed
+    ntwk:sync/protocol.allow: func(keys: list<string>) -> out,
+    // a connection opened, by this side (initiator) or the other. Connecting, expect has the keys (64 hex) the
+    // node there may have, and it's encrypted; none, and it's plain. Accepting, the peer's first bytes say which
+    ntwk:sync/protocol.open: func(conn: string, initiator: bool, expect: list<string>) -> out,
     ntwk:sync/protocol.closed: func(conn: string) -> bool,
     // bytes arrived on a connection. If sending what this or another answers fails, part of a frame may
     // have gone: close that connection, and say so (closed)
     ntwk:sync/protocol.receive: func(conn: string, data: list<u8>) -> out,
+    // the app's own frames (`<length>\n<payload>`, its first word none of the protocol's), as they go on the wire:
+    // send them at once, in the order they were sealed. An error for a peer that hasn't proved its key, if
+    // the connection is encrypted
+    ntwk:sync/protocol.seal: func(conn: string, data: list<u8>) -> result<list<u8>, string>,
     // the node stored these: push them
     ntwk:sync/protocol.stored: func(events: list<stored-event>) -> out,
     // the app's policy changed: subscribe each connection to what it now syncs

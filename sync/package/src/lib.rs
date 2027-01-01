@@ -23,6 +23,8 @@ fn app_key() -> String;
 fn app_sign(data: Vec<u8>) -> Result<Vec<u8>, String>;
 #[import(module = "ntwk:sync/app", name = "nonce")]
 fn app_nonce() -> String;
+#[import(module = "ntwk:sync/app", name = "random")]
+fn app_random() -> Result<Vec<u8>, String>;
 #[import(module = "ntwk:sync/app", name = "knows")]
 fn app_knows(key: String) -> bool;
 #[import(module = "ntwk:sync/app", name = "offer")]
@@ -73,6 +75,9 @@ impl App for Linked {
     }
     fn nonce(&mut self) -> String {
         app_nonce()
+    }
+    fn random(&mut self) -> Result<[u8; 32], String> {
+        <[u8; 32]>::try_from(app_random()?.as_slice()).map_err(|_| "random: not 32 bytes".to_string())
     }
     fn knows(&self, key: &str) -> bool {
         app_knows(key.to_string())
@@ -154,12 +159,27 @@ fn strings(v: &[String]) -> Value {
 fn out(o: Out) -> Value {
     let send = o.send.into_iter().map(|(c, d)| rec("send", vec![("conn", s(&c)), ("data", Value::Bytes(d))])).collect();
     let close = o.close.into_iter().map(|(c, w)| rec("close", vec![("conn", s(&c)), ("why", s(&w))])).collect();
-    rec("out", vec![("send", list("send", send)), ("close", list("close", close))])
+    let frames = o.frames.into_iter().map(|f| rec("frame", vec![("conn", s(&f.conn)), ("proved", Value::Bool(f.proved)), ("data", Value::Bytes(f.data))])).collect();
+    rec("out", vec![("send", list("send", send)), ("close", list("close", close)), ("frames", list("frame", frames))])
 }
 
 #[export(name = "ntwk:sync/protocol.open")]
-fn open(conn: String, initiator: bool) -> Value {
-    with(|s, app| s.open(app, &conn, initiator))
+fn open(conn: String, initiator: bool, expect: Vec<String>) -> Value {
+    with(|s, app| s.open(app, &conn, initiator, &expect))
+}
+
+#[export(name = "ntwk:sync/protocol.allow")]
+fn allow(keys: Vec<String>) -> Value {
+    out(sync(|s| s.allow(keys)))
+}
+
+#[export(name = "ntwk:sync/protocol.seal")]
+fn seal(conn: String, data: Vec<u8>) -> Value {
+    Value::Result {
+        ok_type: ValueType::List(Box::new(ValueType::U8)),
+        err_type: ValueType::String,
+        value: sync(|s| s.seal(&conn, &data)).map(|b| Box::new(Value::Bytes(b))).map_err(|e| Box::new(Value::String(e))),
+    }
 }
 
 #[export(name = "ntwk:sync/protocol.closed")]
@@ -209,6 +229,7 @@ fn peers() -> Value {
                     ("key", Value::Option { inner_type: ValueType::String, value: p.key.map(|k| Box::new(s(&k))) }),
                     ("initiator", Value::Bool(p.initiator)),
                     ("scopes", strings(&p.scopes)),
+                    ("encrypted", Value::Bool(p.encrypted)),
                 ],
             )
         })

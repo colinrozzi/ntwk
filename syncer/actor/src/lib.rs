@@ -49,13 +49,17 @@ fn self_id() -> String;
 fn key_sign(name: String, data: Vec<u8>) -> Result<String, String>;
 #[import(module = "theater:simple/random", name = "random-u64")]
 fn random_u64() -> u64;
+#[import(module = "theater:simple/random", name = "random-bytes")]
+fn random_bytes(len: u32) -> Result<Vec<u8>, String>;
 #[import(module = "theater:simple/message-server-host", name = "register")]
 fn register() -> Result<(), String>;
 
 #[import(module = "ntwk:peers/connections", name = "setup")]
 fn peers_setup(listen: String) -> Result<(), String>;
 #[import(module = "ntwk:peers/connections", name = "add-peer")]
-fn peers_add(address: String) -> bool;
+fn peers_add(line: String) -> Value;
+#[import(module = "ntwk:peers/connections", name = "set-peers")]
+fn peers_set(lines: Vec<String>) -> Value;
 #[import(module = "ntwk:peers/connections", name = "tick")]
 fn peers_tick() -> bool;
 #[import(module = "ntwk:peers/connections", name = "addresses")]
@@ -218,6 +222,11 @@ fn app_nonce() -> String {
     format!("{:016x}{:016x}", random_u64(), random_u64())
 }
 
+#[export(name = "ntwk:sync/app.random")]
+fn app_random() -> Result<Vec<u8>, String> {
+    random_bytes(32)
+}
+
 #[export(name = "ntwk:sync/app.knows")]
 fn app_knows(key: String) -> bool {
     STATE.with(|st| key == st.me || st.rules.values().any(|ks| ks.contains(&key)))
@@ -365,9 +374,15 @@ fn everything(on: bool) -> Value {
 }
 
 #[export(name = "ntwk:sync/syncer.add-peer")]
-fn add_peer(address: String) -> Value {
-    peers_add(address);
-    unit_ok()
+fn add_peer(line: String) -> Value {
+    opened(peers_add(line))
+}
+
+#[export(name = "ntwk:sync/syncer.set-peers")]
+fn set_peers(lines: Vec<String>) -> Value {
+    let bad: Vec<String> = field(&peers_set(lines), "bad").map(|b| items(b).iter().map(|l| text(Some(l))).collect()).unwrap_or_default();
+    // the pack has logged them, once: this is asked every few seconds
+    answer(if bad.is_empty() { Ok(Value::Tuple(vec![])) } else { Err(bad.join("\n")) }, ValueType::Tuple(vec![]))
 }
 
 #[export(name = "ntwk:sync/syncer.tick")]
@@ -383,7 +398,8 @@ fn status() -> Value {
         Some(p) => match field(p, "key") {
             Some(Value::Option { value: Some(k), .. }) => {
                 let k = text(Some(k));
-                format!("{} syncing {} machines", &k[..8.min(k.len())], field(p, "scopes").map(|v| items(v).len()).unwrap_or(0))
+                let how = if matches!(field(p, "encrypted"), Some(Value::Bool(true))) { "encrypted" } else { "in plain" };
+                format!("{} syncing {} machines, {}", &k[..8.min(k.len())], field(p, "scopes").map(|v| items(v).len()).unwrap_or(0), how)
             }
             _ => "connecting".to_string(),
         },
@@ -416,7 +432,7 @@ fn status() -> Value {
     answer(Ok(Value::String(out)), ValueType::String)
 }
 
-/// What the pack answers for a connection, as Theater is answered: what it did isn't needed here
+/// What the pack answers, without what it did: that isn't needed here
 fn opened(r: Value) -> Value {
     unit_answer(match r {
         Value::Result { value: Err(e), .. } => Err(text(Some(&e))),
@@ -442,7 +458,11 @@ fn on_connect(conn: String, outcome: Value) -> Value {
 
 #[export(name = "theater:simple/tcp-client.on-data")]
 fn on_data(conn: String, data: Value) -> Value {
-    peers_received(conn, data);
+    // this syncer has no frames of its own, so none that the protocol doesn't know is any good
+    if let Some(f) = items(field(&peers_received(conn.clone(), data), "frames").unwrap_or(&Value::Bool(false))).first() {
+        let word: Vec<u8> = field(f, "data").and_then(|d| d.as_bytes()).map(|d| d.iter().take_while(|b| b.is_ascii_graphic()).take(20).copied().collect()).unwrap_or_default();
+        peers_drop(conn, format!("{}: not a frame this side knows", String::from_utf8_lossy(&word)));
+    }
     unit_ok()
 }
 

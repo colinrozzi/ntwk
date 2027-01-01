@@ -49,7 +49,8 @@ theirs only along with a proof by the node's key, as in the handshake below.
 
 The default syncer proves itself with its node's key, and its hello carries the vouch. The other side
 checks that the person signed the vouch, that it names the key in the hello, and that the peer can sign
-with that key. A vouch is public, so having a copy of one gets nobody in.
+with that key. A vouch is public, so having a copy of one gets nobody in. On an encrypted connection the node's
+key has to be listed too, by whoever takes the connection ([encrypted-sync.md](encrypted-sync.md)).
 
 Policy is about people. The key an app's `knows`, `offer` and `take-up` are given is the vouching
 person's, or the peer's own when it shows no vouch. So "my own nodes" are the ones I vouch for, and

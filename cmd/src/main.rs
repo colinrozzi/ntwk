@@ -102,6 +102,8 @@ struct App {
     cli: ActorHandle,
     router: MessageRouter,
     syncer: ntwk_syncer::Syncer,
+    /// the node's own, `ed25519:<64 hex>`
+    key: String,
 }
 
 async fn up(home: &Path) -> Result<(), String> {
@@ -133,7 +135,8 @@ async fn up(home: &Path) -> Result<(), String> {
     println!("ntwk is up in {}", home.display());
     println!("syncing on {listen}, with every node of yours on this machine");
     println!("in another terminal: ntwk help");
-    let app = Arc::new(App { node: host.node_handle().clone(), cli, router, syncer });
+    let key = host.node_key().await?.key;
+    let app = Arc::new(App { key, node: host.node_handle().clone(), cli, router, syncer });
     let _host = host;
     loop {
         tokio::select! {
@@ -183,7 +186,11 @@ async fn serve(app: Arc<App>, stream: UnixStream) -> Result<(), String> {
     let words: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
     let synced = match words.as_slice() {
         ["sync"] => Some(app.syncer.status().await),
-        ["peer", address] => Some(app.syncer.add_peer(address).await.map(|_| format!("syncing with {address} when it's up\n"))),
+        // just the line, to paste
+        ["key"] => Some(Ok(format!("{}\n", app.key))),
+        ["peer", address] if !address.starts_with("ed25519:") => Some(app.syncer.add_peer(address).await.map(|_| format!("syncing with {address} when it's up, in plain\n"))),
+        ["peer", key] => Some(app.syncer.add_peer(key).await.map(|_| format!("{key} may connect here\n"))),
+        ["peer", address, key] => Some(app.syncer.add_peer(&format!("{address} {key}")).await.map(|_| format!("syncing with {address} when it's up, encrypted\n"))),
         ["sync", sm, keys @ ..] => {
             let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
             let with = if keys.is_empty() { "your own nodes".to_string() } else { format!("your own nodes and {}", keys.join(", ")) };

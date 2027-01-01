@@ -68,6 +68,10 @@ struct Mem {
     /// stored since the network last told the protocol
     fresh: Vec<String>,
     nonces: u64,
+    /// the last signature it made
+    signed: Option<[u8; 64]>,
+    /// a signature to give instead of making one
+    borrowed: Option<[u8; 64]>,
 }
 
 impl Mem {
@@ -82,6 +86,8 @@ impl Mem {
             rules: BTreeMap::new(),
             fresh: Vec::new(),
             nonces: 0,
+            signed: None,
+            borrowed: None,
         }
     }
 
@@ -117,11 +123,19 @@ impl App for Mem {
         self.claims.clone().unwrap_or_else(|| public(self.node.as_ref().unwrap_or(&self.key)))
     }
     fn sign(&mut self, data: &[u8]) -> Result<[u8; 64], String> {
-        Ok(self.node.as_ref().unwrap_or(&self.key).sign(data).to_bytes())
+        let sig = self.borrowed.unwrap_or_else(|| self.node.as_ref().unwrap_or(&self.key).sign(data).to_bytes());
+        self.signed = Some(sig);
+        Ok(sig)
     }
     fn nonce(&mut self) -> String {
         self.nonces += 1;
         format!("{:032x}", self.nonces)
+    }
+    fn random(&mut self) -> Result<[u8; 32], String> {
+        self.nonces += 1;
+        let mut r = self.node.as_ref().unwrap_or(&self.key).to_bytes();
+        r[..8].copy_from_slice(&self.nonces.to_le_bytes());
+        Ok(r)
     }
     fn knows(&self, key: &str) -> bool {
         key == self.me() || self.rules.values().any(|ks| ks.contains(key))
@@ -167,9 +181,15 @@ struct Net {
     /// (peer, conn) -> (peer, conn) at the other end
     links: BTreeMap<(usize, String), (usize, String)>,
     queue: VecDeque<(usize, String, Vec<u8>)>,
+    /// carry bytes one at a time
+    split: bool,
     /// bytes carried, by the peer that sent them
     carried: BTreeMap<usize, usize>,
     closed: Vec<(usize, String, String)>,
+    /// every byte carried, by the peer that sent it
+    wire: BTreeMap<usize, Vec<u8>>,
+    /// the apps' own frames, by who got them
+    frames: Vec<(usize, ntwk_sync::Frame)>,
 }
 
 impl Net {
@@ -189,8 +209,10 @@ impl Net {
     }
 
     fn take(&mut self, from: usize, out: Out) {
+        self.frames.extend(out.frames.into_iter().map(|f| (from, f)));
         for (conn, bytes) in out.send {
             *self.carried.entry(from).or_default() += bytes.len();
+            self.wire.entry(from).or_default().extend_from_slice(&bytes);
             if let Some((to, their)) = self.links.get(&(from, conn.clone())) {
                 self.queue.push_back((*to, their.clone(), bytes));
             }
@@ -206,14 +228,19 @@ impl Net {
 
     /// Peer a connects to peer b
     fn connect(&mut self, a: usize, b: usize) {
+        self.connect_to(a, b, &[]);
+    }
+
+    /// Peer a connects to peer b, expecting one of these keys
+    fn connect_to(&mut self, a: usize, b: usize, expect: &[String]) {
         let (ca, cb) = (format!("{a}->{b}"), format!("{a}<-{b}"));
         self.links.insert((a, ca.clone()), (b, cb.clone()));
         self.links.insert((b, cb.clone()), (a, ca.clone()));
         let p = &mut self.peers[a];
-        let out = p.sync.open(&mut p.app, &ca, true);
+        let out = p.sync.open(&mut p.app, &ca, true, expect);
         self.take(a, out);
         let p = &mut self.peers[b];
-        let out = p.sync.open(&mut p.app, &cb, false);
+        let out = p.sync.open(&mut p.app, &cb, false, &[]);
         self.take(b, out);
         self.run();
     }
@@ -242,9 +269,11 @@ impl Net {
             if !self.links.contains_key(&(to, conn.clone())) {
                 continue;
             }
-            let p = &mut self.peers[to];
-            let out = p.sync.receive(&mut p.app, &conn, &bytes);
-            self.take(to, out);
+            for piece in bytes.chunks(if self.split { 1 } else { bytes.len() }) {
+                let p = &mut self.peers[to];
+                let out = p.sync.receive(&mut p.app, &conn, piece);
+                self.take(to, out);
+            }
             steps += 1;
             assert!(steps < 1_000_000, "the network never went quiet");
         }
@@ -501,7 +530,7 @@ fn a_rule_names_a_person_not_their_node() {
 fn says(net: &mut Net, to: usize, payloads: &[Vec<u8>]) -> Option<String> {
     let conn = format!("hand{}", net.closed.len());
     let p = &mut net.peers[to];
-    p.sync.open(&mut p.app, &conn, false);
+    p.sync.open(&mut p.app, &conn, false, &[]);
     for payload in payloads {
         let mut frame = format!("{}\n", payload.len()).into_bytes();
         frame.extend_from_slice(payload);
@@ -588,8 +617,8 @@ fn asked_for_everything(events: &[(String, Vec<u8>)], older: bool) -> (Peer, Pee
         let kept = all.into_iter().filter(|f| !older || !f.starts_with(b"want +"));
         kept.flat_map(|f| [format!("{}\n", f.len()).into_bytes(), f].concat()).collect()
     };
-    let mut to_b = sent(&a.sync.open(&mut a.app, "b", false));
-    let mut to_a = says(b.sync.open(&mut b.app, "a", true));
+    let mut to_b = sent(&a.sync.open(&mut a.app, "b", false, &[]));
+    let mut to_a = says(b.sync.open(&mut b.app, "a", true, &[]));
     loop {
         let asks = frames(&to_a).iter().any(|f| f.starts_with(b"want ") && !f.starts_with(b"want +"));
         to_b.extend(sent(&a.sync.receive(&mut a.app, "b", &to_a)));
@@ -658,4 +687,236 @@ fn only_an_event_goes_in_pieces() {
     assert!(says_then(&[b"end end end want x".to_vec()]).unwrap().contains("isn't an event"));
     let piece = [b"part ".to_vec(), vec![b'x'; 1 << 20]].concat();
     assert!(says_then(&[piece.clone(), piece.clone(), piece]).unwrap().contains("too big"));
+}
+
+// ── encrypted ───────────────────────────────────────────────────────────────
+
+fn has(bytes: &[u8], what: &str) -> bool {
+    bytes.windows(what.len()).any(|w| w == what.as_bytes())
+}
+
+fn why(net: &Net, who: usize) -> String {
+    net.closed.iter().filter(|(p, _, _)| *p == who).map(|(_, _, w)| w.as_str()).collect::<Vec<_>>().join("; ")
+}
+
+/// Two nodes of one person, each with its own key, a holding x and b holding y
+fn two_nodes() -> (Net, usize, usize, Vec<(String, Vec<u8>)>, Vec<(String, Vec<u8>)>) {
+    let k = SigningKey::from_bytes(&[9; 32]);
+    let (x, y) = (chat(&k, "x", 40), chat(&k, "y", 40));
+    let mut net = Net::default();
+    let (a, b) = (net.add_node(Mem::new(1, true), 11), net.add_node(Mem::new(1, true), 12));
+    x.iter().for_each(|ev| net.post(a, ev));
+    y.iter().for_each(|ev| net.post(b, ev));
+    (net, a, b, x, y)
+}
+
+fn allow(net: &mut Net, who: usize, keys: &[String]) {
+    let out = net.peers[who].sync.allow(keys.iter().cloned());
+    net.take(who, out);
+    net.run();
+}
+
+/// A connection told what key to expect is encrypted: both sync as ever, and nothing said can be read on the way
+#[test]
+fn encrypted_peers_sync_and_nothing_can_be_read() {
+    let (mut net, a, b, x, y) = two_nodes();
+    let (ka, kb) = (net.peers[a].app.key(), net.peers[b].app.key());
+    allow(&mut net, b, &[ka.clone()]);
+    net.connect_to(a, b, &[kb.clone()]);
+    assert!(net.closed.is_empty(), "{:?}", net.closed);
+    assert!(net.peers[a].app.holds(&y) && net.peers[b].app.holds(&x));
+    // pushes, and an event that goes in pieces
+    let k = SigningKey::from_bytes(&[9; 32]);
+    let late = [event(&k, Some(&x[0].0), "late"), event(&k, Some(&x[0].0), &"big".repeat(300_000))];
+    late.iter().for_each(|ev| net.post(b, ev));
+    assert!(net.peers[a].app.holds(&late));
+    assert!(net.peers[a].sync.peers()[0].encrypted && net.peers[b].sync.peers()[0].encrypted);
+    assert_eq!(net.peers[a].sync.peers()[0].key, Some(net.peers[b].app.me()), "whose it is, as ever");
+    for wire in net.wire.values() {
+        for what in ["hello", "auth", "subscribe", "evt 1", "bigbig", &ka, &kb, &x[0].0] {
+            assert!(!has(wire, what), "{what} can be read");
+        }
+    }
+    // told nothing, they speak plain, and the same can be
+    let (mut net, a, b, x, _) = two_nodes();
+    net.connect(a, b);
+    assert!(net.peers[b].app.holds(&x) && has(&net.wire[&a], "evt 1") && !net.peers[a].sync.peers()[0].encrypted);
+}
+
+/// However the bytes are cut on their way, they say the same
+#[test]
+fn encrypted_bytes_can_come_one_at_a_time() {
+    for encrypt in [true, false] {
+        let (mut net, a, b, x, y) = two_nodes();
+        let (ka, kb) = (net.peers[a].app.key(), net.peers[b].app.key());
+        allow(&mut net, b, &[ka]);
+        net.split = true;
+        net.connect_to(a, b, if encrypt { std::slice::from_ref(&kb) } else { &[] });
+        assert!(net.closed.is_empty(), "{:?}", net.closed);
+        assert!(net.peers[a].app.holds(&y) && net.peers[b].app.holds(&x));
+    }
+}
+
+/// A node that isn't the one expected isn't told who called, nor anything else
+#[test]
+fn another_node_than_expected_learns_nothing() {
+    let (mut net, a, b, ..) = two_nodes();
+    let ka = net.peers[a].app.key();
+    allow(&mut net, b, &[ka]);
+    let other = public(&SigningKey::from_bytes(&[13; 32]));
+    net.connect_to(a, b, &[other.clone()]);
+    let said = why(&net, a);
+    assert!(said.contains(&net.peers[b].app.key()) && said.contains(&other), "{said}");
+    assert_eq!(net.wire[&a].len(), 12 + 2 + 32, "the handshake's first message, and that's all");
+    // one of several is enough
+    let kb = net.peers[b].app.key();
+    net.connect_to(a, b, &[other, kb]);
+    assert!(net.peers[a].sync.peers()[0].key.is_some());
+}
+
+/// A node that isn't listed is refused, though my person vouches for it. Listed, it's let in; taken out again,
+/// what's open closes
+#[test]
+fn only_listed_nodes_may_connect() {
+    let (mut net, a, b, x, _) = two_nodes();
+    let (ka, kb) = (net.peers[a].app.key(), net.peers[b].app.key());
+    net.connect_to(a, b, &[kb.clone()]);
+    assert!(why(&net, b).contains(&format!("ed25519:{ka} isn't listed here")), "{}", why(&net, b));
+    assert!(!net.peers[b].app.holds(&x));
+
+    allow(&mut net, b, &[ka.clone()]);
+    net.connect_to(a, b, &[kb.clone()]);
+    assert!(net.peers[b].app.holds(&x));
+    net.closed.clear();
+    allow(&mut net, b, &[ka, kb.clone()]);
+    assert!(net.closed.is_empty(), "another one listed closes nothing");
+    allow(&mut net, b, &[kb]);
+    assert!(why(&net, b).contains("isn't listed any more"), "{}", why(&net, b));
+    assert!(net.peers[a].sync.peers().is_empty() && net.peers[b].sync.peers().is_empty());
+}
+
+/// Listed isn't all: the app still says who it syncs with
+#[test]
+fn a_listed_node_is_still_up_to_the_app() {
+    let mut net = Net::default();
+    let (a, tova) = (net.add_node(Mem::new(1, true), 11), net.add_node(Mem::new(2, true), 12));
+    let (ka, kt) = (net.peers[a].app.key(), net.peers[tova].app.key());
+    allow(&mut net, a, &[kt]);
+    let me = net.peers[a].app.me();
+    net.peers[tova].app.rules.entry("shared".to_string()).or_default().insert(me);
+    net.connect_to(tova, a, &[ka]);
+    assert!(why(&net, a).contains("doesn't sync with"), "{}", why(&net, a));
+}
+
+/// A signature a node made for one connection is no good on another: someone in between can't pass it on. Nor can
+/// a side that hasn't the key make one
+#[test]
+fn a_signature_is_good_for_one_connection() {
+    let (mut net, a, b, ..) = two_nodes();
+    let (ka, kb) = (net.peers[a].app.key(), net.peers[b].app.key());
+    let m = net.add(Mem::new(66, true));
+    // it takes them for who they are, to get as far as it can
+    let me = net.peers[a].app.me();
+    net.peers[m].app.rules.entry("x".to_string()).or_default().insert(me);
+    let km = net.peers[m].app.key();
+    for who in [a, b, m] {
+        allow(&mut net, who, &[ka.clone(), kb.clone(), km.clone()]);
+    }
+    // b signs to m, which says it's b to a
+    net.connect_to(m, b, &[kb.clone()]);
+    net.peers[m].app.claims = Some(kb.clone());
+    net.peers[m].app.borrowed = Some(net.peers[b].app.signed.unwrap());
+    net.connect_to(a, m, &[kb.clone()]);
+    assert!(why(&net, a).contains("doesn't verify"), "{}", why(&net, a));
+    // and its own signature, for b's key
+    net.closed.clear();
+    net.peers[m].app.borrowed = None;
+    net.connect_to(a, m, &[kb]);
+    assert!(why(&net, a).contains("doesn't verify"), "{}", why(&net, a));
+    // the other way round: m connects, as a
+    net.closed.clear();
+    net.peers[m].app.claims = Some(ka);
+    let kb = net.peers[b].app.key();
+    net.connect_to(m, b, &[kb]);
+    assert!(why(&net, b).contains("doesn't verify"), "{}", why(&net, b));
+}
+
+/// Told a key, it never speaks plain, whatever the other side does: nobody in between can talk it down
+#[test]
+fn a_key_is_never_answered_in_plain() {
+    let mut app = Mem::new(1, true);
+    let node = SigningKey::from_bytes(&[12; 32]);
+    let mut sync = Sync::new();
+    let out = sync.open(&mut app, "c", true, &[public(&node)]);
+    assert!(out.send[0].1.starts_with(b"ntwk-sync 2\n"));
+    let plain = [hello(&node, b""), format!("auth {}", "0".repeat(128)).into_bytes()];
+    let bytes: Vec<u8> = plain.iter().flat_map(|f| [format!("{}\n", f.len()).into_bytes(), f.clone()].concat()).collect();
+    let out = sync.receive(&mut app, "c", &bytes);
+    assert!(out.send.is_empty() && out.close[0].1.contains("plain"), "{out:?}");
+}
+
+/// A byte changed on the way, or a message left out, ends the connection
+#[test]
+fn a_changed_message_ends_it() {
+    for cut in [false, true] {
+        let (mut net, a, b, ..) = two_nodes();
+        let (ka, kb) = (net.peers[a].app.key(), net.peers[b].app.key());
+        allow(&mut net, b, &[ka]);
+        net.connect_to(a, b, &[kb]);
+        let conn = net.peers[b].sync.peers()[0].conn.clone();
+        let theirs = net.peers[a].sync.peers()[0].conn.clone();
+        let mut bytes = net.peers[a].sync.seal(&theirs, b"3\nask").unwrap();
+        if cut {
+            bytes = net.peers[a].sync.seal(&theirs, b"3\nask").unwrap();
+        } else {
+            *bytes.last_mut().unwrap() ^= 1;
+        }
+        let p = &mut net.peers[b];
+        let out = p.sync.receive(&mut p.app, &conn, &bytes);
+        assert!(out.frames.is_empty() && out.close[0].1.contains("doesn't decrypt"), "{out:?}");
+    }
+}
+
+/// Frames that aren't the protocol's are the app's, encrypted or not, and say whether the peer had proved its
+/// key. Encrypted, one that hasn't can say nothing
+#[test]
+fn an_apps_own_frames_are_handed_on() {
+    for encrypt in [true, false] {
+        let (mut net, a, b, ..) = two_nodes();
+        let (ka, kb) = (net.peers[a].app.key(), net.peers[b].app.key());
+        allow(&mut net, b, &[ka]);
+        net.connect_to(a, b, if encrypt { std::slice::from_ref(&kb) } else { &[] });
+        let conn = net.peers[a].sync.peers()[0].conn.clone();
+        // more than one of Noise's messages
+        let big = [b"bytes ".to_vec(), vec![b'x'; 200_000]].concat();
+        for f in [&b"ask abc 1"[..], &big] {
+            let bytes = net.peers[a].sync.seal(&conn, &[format!("{}\n", f.len()).as_bytes(), f].concat()).unwrap();
+            net.take(a, Out { send: vec![(conn.clone(), bytes)], ..Out::default() });
+        }
+        net.run();
+        assert!(net.closed.is_empty(), "{:?}", net.closed);
+        let got: Vec<_> = net.frames.iter().map(|(who, f)| (*who, f.proved, f.data.clone())).collect();
+        assert_eq!(got, [(b, true, b"ask abc 1".to_vec()), (b, true, big)]);
+    }
+    // plain, before the handshake: the app is told so
+    let mut app = Mem::new(1, true);
+    let mut sync = Sync::new();
+    sync.open(&mut app, "c", false, &[]);
+    assert!(sync.seal("c", b"3\nask").is_err());
+    let out = sync.receive(&mut app, "c", b"5\nput x");
+    assert!(out.close.is_empty() && !out.frames[0].proved);
+}
+
+/// On an encrypted connection, one that hasn't proved its key can neither be told nor say anything
+#[test]
+fn nothing_is_said_before_the_keys_are_proved() {
+    let (mut a, mut b) = (Mem::new(1, true), Mem::new(1, true));
+    let (mut sa, mut sb) = (Sync::new(), Sync::new());
+    let hi = sa.open(&mut a, "b", true, &[b.key()]);
+    sb.open(&mut b, "a", false, &[]);
+    assert!(sa.seal("b", b"3\nask").is_err());
+    let out = sb.receive(&mut b, "a", &hi.send[0].1);
+    assert!(!out.send.is_empty() && sb.seal("a", b"3\nask").is_err());
+    assert!(sb.peers()[0].key.is_none());
+    assert!(sb.receive(&mut b, "a", b"rubbish, not a message of a hundred bytes or so").close.is_empty(), "it waits for the rest");
 }

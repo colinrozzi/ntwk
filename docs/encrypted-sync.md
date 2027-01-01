@@ -1,13 +1,14 @@
 # Encrypted sync
 
 How two nodes sync over plain TCP with nobody between them reading or changing it, and how a node refuses one it
-wasn't told of (ticket t-2197322db3b6). Nothing here is built. Colin, 2027-01-01:
+wasn't told of (ticket t-2197322db3b6). Step 1 of [Rolling out](#rolling-out) is built: a node speaks both. Colin,
+2027-01-01:
 
 > maybe we have our nodes encrypt their traffic with a private key, and we populate public keys on our different nodes
 
 > I think our ntwks should just operate off tcp connections
 
-The rest is proposed.
+The rest was proposed here, and Colin read it, the same day: "great! I like it, go for it".
 
 ## The decision
 
@@ -18,9 +19,9 @@ the guest, with no change to Theater.
 **Why:** a node has an ed25519 key, people vouch for it, and it's what you'd name in a peer file. Signing is the one
 thing an actor can do with it. So no new key is needed, and the signature also closes a hole we have now.
 
-**Today:** each side signs a nonce the other sent, and everything is readable. That signature doesn't say which
+**In plain,** each side signs a nonce the other sent, and everything is readable. That signature doesn't say which
 connection it's for, so someone in the middle can pass both sides' proofs along and be taken for either
-(`sync/src/lib.rs`, "Not yet"). Between machines we rely on ssh tunnels. And git, packs and store nodes sync with any key at all:
+(`sync/src/lib.rs`). Between machines we rely on ssh tunnels. And git, packs and store nodes sync with any key at all:
 "Whoever can reach a node can read all it has" (git-ntwk's README).
 
 ## The handshake
@@ -76,7 +77,10 @@ ed25519:<64 hex>                      this node may connect here
   for the other: "we populate public keys on our different nodes".
 - **Nodes on one machine** do it themselves: each writes its own key in its `.held` entry, so they find each other with no setup,
   as now.
-- **A command prints the line to paste**, with the node's key.
+- **`ntwk key` prints the line to paste**: the node's key, which is the second form as it is, and goes after the address
+  in the first.
+- **A line that can't be read** connects to nobody, and the node says so. An address that any line gives a key is never
+  spoken to in plain.
 - **Later** the keys can come from a ntwk of machines: events that say which node keys are ours. It would fill the same
   list, so the handshake doesn't change.
 
@@ -85,8 +89,8 @@ ed25519:<64 hex>                      this node may connect here
 - **Connecting:** if the key isn't the one the file names, hang up before saying who we are, and log both keys.
 - **Accepting:** if the key isn't in the folder, hang up. A vouch isn't enough: vouches can't be withdrawn yet, so a stolen
   machine would stay welcome everywhere. Taking its line out is how you shut it out.
-- **Removing a line has to work at once,** closing what's open. Today the folder only ever adds peers until a restart, so
-  this is new.
+- **Removing a line works at once,** closing what's open: the whole folder is read every 2 s, and what's gone from it is
+  a peer no more.
 - **The app's policy comes after, unchanged:** the folder says which nodes may connect, `knows` and `offer` say what they get.
 
 This ends "whoever can reach a node can read it". To follow someone else's ntwk, they have to list your node.
@@ -103,14 +107,24 @@ crosses it. The node's key never does.
 read, and every host would need it. Theater's TLS doesn't do as it is: it pins one certificate per actor, not per peer, and the
 side that connects can't show one.
 
-Checked: `snow` 0.10 does this handshake with randomness handed to it, and builds for `wasm32-unknown-unknown` (about 120 KB
-on its own). Not measured: its speed inside an actor.
+**Measured,** two nodes on one busy desktop (Ryzen 5900X), each node and syncer an actor, over loopback
+(`syncer/tests/speed.rs`, 2027-01-01):
+
+| | plain | encrypted |
+|---|---|---|
+| handshake, from connected to both keys proved | 1.0 to 1.3 ms | 1.4 to 1.8 ms |
+| 32 events of 900 KB, to a fresh node | 6.8 to 8.7 MB/s | 6.0 to 6.8 MB/s |
+| 1000 events of 300 bytes, to a fresh node | 950 to 1130 a second | 890 to 1020 a second |
+
+So big events take 15 to 30% longer, and small ones about 10%. Most of the time goes elsewhere: checking, storing, and
+crossing between actors. Compiling the ciphers for speed, not size, made no difference that showed.
 
 ## What changes in the code
 
 - **`ntwk-sync`**: the handshake, and the list of keys allowed. It asks the app for 32 random bytes, a new call.
-- **`ntwk-peers`**: reads the key after the address, and answers with the decrypted frames that aren't the protocol's. The
-  packs and store cores now pick their own frames (`ask`, `bytes`) out of the raw bytes, which won't be readable.
+- **`ntwk-peers`**: reads the key after the address, and answers with the decrypted frames that aren't the protocol's
+  (`frames`, in what each call did). The packs and store cores pick their own frames (`ask`, `bytes`) out of the raw
+  bytes, which won't be readable.
 - **Every app** is built again, as both interfaces change.
 
 ## Rolling out
@@ -132,7 +146,6 @@ on its own). Not measured: its speed inside an actor.
 
 ## Not decided
 
-- **Guest or handler.** Guest is proposed; speed in an actor should be measured first.
 - **Whether to publish to strangers.** An `any` line could let every key in, still encrypted, for a ntwk meant to be read by all.
 - **An app on the same machine putting bytes in the store.** It connects to the store's sync port with no handshake at
   all. It needs a key, or a port of its own, before plain is dropped.
