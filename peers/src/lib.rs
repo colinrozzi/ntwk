@@ -9,6 +9,7 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -38,7 +39,11 @@ fn tcp_send(conn: String, data: Value) -> Result<u64, String>;
 fn tcp_close(conn: String) -> Result<(), String>;
 
 #[import(module = "ntwk:sync/protocol", name = "open")]
-fn sync_open(conn: String, initiator: bool) -> Value;
+fn sync_open(conn: String, initiator: bool, expect: Vec<String>) -> Value;
+#[import(module = "ntwk:sync/protocol", name = "allow")]
+fn sync_allow(keys: Vec<String>) -> Value;
+#[import(module = "ntwk:sync/protocol", name = "seal")]
+fn sync_seal(conn: String, data: Value) -> Value;
 #[import(module = "ntwk:sync/protocol", name = "closed")]
 fn sync_closed(conn: String) -> bool;
 #[import(module = "ntwk:sync/protocol", name = "receive")]
@@ -55,8 +60,55 @@ fn sync_peers() -> Value;
 /// every other peer waits, so it's soon dropped. Well under the 30 s a caller of this actor waits
 const SEND_MS: u64 = 10_000;
 
+/// A peer, as a person lists one (peers.pact). A key is its 64 hex
+#[derive(Clone, PartialEq)]
+struct Line {
+    address: Option<String>,
+    key: Option<String>,
+}
+
+fn read(line: &str) -> Result<Line, String> {
+    let bad = |why: &str| Err(format!("{:?}: {}", line, why));
+    let (mut address, mut key) = (None, None);
+    for (i, word) in line.split_whitespace().enumerate() {
+        match word.strip_prefix("ed25519:") {
+            Some(k) if key.is_none() && k.len() == 64 && k.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) => key = Some(k.to_string()),
+            Some(_) => return bad("a key is `ed25519:` and 64 lowercase hex, and a peer has one"),
+            None if i == 0 && word.rsplit_once(':').is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok()) => address = Some(word.to_string()),
+            None if i == 0 => return bad("neither an address, `<host>:<port>`, nor a key, `ed25519:<64 hex>`"),
+            None => return bad("after an address comes its node's key, `ed25519:<64 hex>`, or nothing"),
+        }
+    }
+    if address.is_none() && key.is_none() {
+        return bad("nothing there");
+    }
+    Ok(Line { address, key })
+}
+
+/// What peers this actor was told of
+#[derive(Default)]
+struct Told {
+    /// one at a time, for good
+    added: Vec<Line>,
+    /// what the folder had last, as it was read, and the lines it couldn't read, with why
+    folder: Vec<String>,
+    listed: Vec<Line>,
+    bad: Vec<String>,
+}
+
+static TOLD: StateCell<Told> = StateCell::new();
+
+fn told<R>(f: impl FnOnce(&mut Told) -> R) -> R {
+    if !TOLD.is_set() {
+        TOLD.set(Told::default());
+    }
+    TOLD.with_mut(f)
+}
+
 struct Peer {
     address: String,
+    /// the keys the node there may have: none, and it's spoken to in plain
+    keys: BTreeSet<String>,
     conn: Option<String>,
     /// the connect under way to it, by the id its outcome comes with
     dialing: Option<String>,
@@ -109,6 +161,7 @@ fn rec(name: &str, fields: Vec<(&str, Value)>) -> Value {
 struct Done {
     sent: u32,
     dropped: Vec<String>,
+    frames: Vec<Value>,
 }
 
 impl Done {
@@ -137,6 +190,7 @@ impl Done {
             let data = field(m, "data").cloned().unwrap_or(Value::Bytes(Vec::new()));
             self.send(&conn, data);
         }
+        self.frames.extend(items(field(&out, "frames")).iter().cloned());
         for c in items(field(&out, "close")) {
             let conn = text(field(c, "conn"));
             if !self.dropped.contains(&conn) {
@@ -148,7 +202,8 @@ impl Done {
 
     fn value(self) -> Value {
         let dropped = Value::List { elem_type: ValueType::String, items: self.dropped.into_iter().map(Value::String).collect() };
-        rec("done", vec![("sent", Value::U32(self.sent)), ("dropped", dropped)])
+        let frames = Value::List { elem_type: ValueType::Record("frame".to_string()), items: self.frames };
+        rec("done", vec![("sent", Value::U32(self.sent)), ("dropped", dropped), ("frames", frames)])
     }
 }
 
@@ -161,9 +216,10 @@ fn answer(r: Result<Value, String>, ok_type: ValueType) -> Value {
     Value::Result { ok_type, err_type: ValueType::String, value: r.map(Box::new).map_err(|e| Box::new(Value::String(e))) }
 }
 
-/// A connection that's up: say hello, then take what comes on it
-fn open(conn: String, initiator: bool) -> Result<Value, String> {
-    let done = Done::default().act(sync_open(conn.clone(), initiator));
+/// A connection that's up: start on it, then take what comes. `expect` is the keys its node may have, if this side
+/// connected
+fn open(conn: String, initiator: bool, expect: Vec<String>) -> Result<Value, String> {
+    let done = Done::default().act(sync_open(conn.clone(), initiator, expect));
     // dropped already, and said so
     if !done.dropped.contains(&conn) {
         if let Err(e) = tcp_set_active(conn.clone(), "active".to_string()) {
@@ -179,6 +235,45 @@ fn opened(r: Result<Value, String>) -> Value {
         log(format!("ntwk-peers: {}", e));
     }
     answer(r, ValueType::Record("done".to_string()))
+}
+
+/// Do as the lines say now: who may connect here, and who to connect to. What's open with one that's gone, or whose
+/// keys changed, closes
+fn settle(mut done: Done) -> Done {
+    let (mut wanted, mut allowed) = (BTreeMap::<String, BTreeSet<String>>::new(), BTreeSet::new());
+    told(|t| {
+        for Line { address, key } in t.added.iter().chain(&t.listed) {
+            allowed.extend(key.clone());
+            if let Some(address) = address {
+                wanted.entry(address.clone()).or_default().extend(key.clone());
+            }
+        }
+    });
+    let close: Vec<String> = peers(|ps| {
+        let mut close = Vec::new();
+        ps.retain_mut(|p| match wanted.remove(&p.address) {
+            Some(keys) => {
+                if keys != p.keys {
+                    p.keys = keys;
+                    close.extend(p.conn.take());
+                }
+                true
+            }
+            // one it's connecting to still: `connected` finds no peer, and closes it
+            None => {
+                close.extend(p.conn.take());
+                false
+            }
+        });
+        ps.extend(wanted.into_iter().map(|(address, keys)| Peer { address, keys, conn: None, dialing: None, tried: false }));
+        close
+    });
+    for conn in close {
+        done.drop(&conn, "its peer isn't listed as it was");
+    }
+    done = done.act(sync_allow(allowed.into_iter().collect()));
+    connect_all();
+    done
 }
 
 /// Start connecting to every peer it isn't connected to, or connecting to. `connected` hears what came of each
@@ -203,18 +298,43 @@ fn setup(listen: String) -> Value {
 }
 
 #[export(name = "ntwk:peers/connections.add-peer")]
-fn add_peer(address: String) -> bool {
-    let new = peers(|ps| {
-        let new = !ps.iter().any(|p| p.address == address);
+fn add_peer(line: String) -> Value {
+    let r = read(&line).map(|line| {
+        let new = told(|t| {
+            let new = !t.added.contains(&line);
+            if new {
+                t.added.push(line);
+            }
+            new
+        });
+        if new { settle(Done::default()) } else { Done::default() }.value()
+    });
+    answer(r, ValueType::Record("done".to_string()))
+}
+
+#[export(name = "ntwk:peers/connections.set-peers")]
+fn set_peers(lines: Vec<String>) -> Value {
+    let new = told(|t| {
+        let new = t.folder != lines;
         if new {
-            ps.push(Peer { address, conn: None, dialing: None, tried: false });
+            (t.listed, t.bad) = (Vec::new(), Vec::new());
+            for line in &lines {
+                match read(line) {
+                    Ok(l) => t.listed.push(l),
+                    Err(why) => t.bad.push(why),
+                }
+            }
+            t.folder = lines;
         }
         new
     });
+    let done = if new { settle(Done::default()) } else { Done::default() };
+    let bad = told(|t| t.bad.clone());
     if new {
-        connect_all();
+        bad.iter().for_each(|b| log(format!("ntwk-peers: {}", b)));
     }
-    new
+    let bad = Value::List { elem_type: ValueType::String, items: bad.into_iter().map(Value::String).collect() };
+    rec("listed", vec![("done", done.value()), ("bad", bad)])
 }
 
 #[export(name = "ntwk:peers/connections.tick")]
@@ -246,14 +366,14 @@ fn all_peers() -> Value {
     all.extend(first.into_iter().map(|conn| {
         let key = Value::Option { inner_type: ValueType::String, value: None };
         let scopes = Value::List { elem_type: ValueType::String, items: vec![] };
-        rec("peer", vec![("conn", Value::String(conn)), ("key", key), ("initiator", Value::Bool(true)), ("scopes", scopes)])
+        rec("peer", vec![("conn", Value::String(conn)), ("key", key), ("initiator", Value::Bool(true)), ("scopes", scopes), ("encrypted", Value::Bool(false))])
     }));
     Value::List { elem_type: ValueType::Record("peer".to_string()), items: all }
 }
 
 #[export(name = "ntwk:peers/connections.accepted")]
 fn accepted(conn: String) -> Value {
-    opened(tcp_activate(conn.clone()).and_then(|_| open(conn, false)))
+    opened(tcp_activate(conn.clone()).and_then(|_| open(conn, false, Vec::new())))
 }
 
 #[export(name = "ntwk:peers/connections.connected")]
@@ -265,15 +385,16 @@ fn connected(conn: String, outcome: Value) -> Value {
             if up {
                 p.conn = Some(conn.clone());
             }
-            true
+            Some(p.keys.iter().cloned().collect())
         }
-        None => false,
+        None => None,
     });
     opened(match (up, ours) {
         // not up: the next tick tries again
         (false, _) => Ok(Done::default().value()),
-        (true, false) => Err(format!("{}: not a connect of this actor's", conn)),
-        (true, true) => open(conn, true),
+        // or its peer was taken off the list meanwhile
+        (true, None) => Err(format!("{}: not a connect of this actor's", conn)),
+        (true, Some(keys)) => open(conn, true, keys),
     })
 }
 
@@ -301,7 +422,10 @@ fn refresh() -> Value {
 #[export(name = "ntwk:peers/connections.send")]
 fn send(conn: String, data: Value) -> Value {
     let mut done = Done::default();
-    done.send(&conn, data);
+    match sync_seal(conn.clone(), data) {
+        Value::Result { value: Ok(sealed), .. } => done.send(&conn, *sealed),
+        other => log(format!("ntwk-peers: not sent on {}: {:?}", conn, other)),
+    }
     done.value()
 }
 

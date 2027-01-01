@@ -1,4 +1,5 @@
-//! The peers folder: the addresses this machine's syncers listen on, a file each.
+//! The peers folder: the addresses this machine's syncers listen on, a file each, and the nodes elsewhere that a
+//! person listed, a line each: an address, that and its node's key, or only the key (peers/peers.pact).
 //!
 //! A process can't take its file out if it's killed, so it holds a lock on it for as long as it's
 //! listed: the system lets go of that however the process ends. Whoever reads the folder removes a
@@ -62,10 +63,12 @@ fn is_at(file: &File, path: &Path) -> bool {
     }
 }
 
-/// Every address listed, once those of processes that are gone are removed
-pub(crate) fn listed(dir: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    entries.filter_map(|e| read(&e.ok()?.path())).collect()
+/// Every line listed, in the order of their files' names, once the files of processes that are gone are removed. An
+/// error if the folder can't be read, which isn't the same as nobody being listed
+pub(crate) fn listed(dir: &Path) -> std::io::Result<Vec<String>> {
+    let mut paths = std::fs::read_dir(dir)?.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>()?;
+    paths.sort();
+    Ok(paths.iter().filter_map(|p| read(p)).flat_map(|text| text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>()).collect())
 }
 
 fn read(path: &Path) -> Option<String> {
@@ -78,10 +81,9 @@ fn read(path: &Path) -> Option<String> {
         }
         return None;
     }
-    let mut address = String::new();
-    file.read_to_string(&mut address).ok()?;
-    let address = address.trim();
-    (!address.is_empty()).then(|| address.to_string())
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 #[cfg(test)]
@@ -92,7 +94,7 @@ mod tests {
     fn an_address_is_listed_while_its_held() {
         let dir = tempfile::tempdir().unwrap();
         let a = list(dir.path(), "127.0.0.1:1").unwrap();
-        assert_eq!(listed(dir.path()), ["127.0.0.1:1"]);
+        assert_eq!(listed(dir.path()).unwrap(), ["127.0.0.1:1"]);
         assert!(list(dir.path(), "127.0.0.1:1").is_err(), "one holds it at a time");
         drop(a);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
@@ -103,12 +105,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let left = dir.path().join("127.0.0.1_1.held");
         std::fs::write(&left, "127.0.0.1:1").unwrap();
-        assert!(listed(dir.path()).is_empty());
+        assert!(listed(dir.path()).unwrap().is_empty());
         assert!(!left.exists());
 
         std::fs::write(&left, "127.0.0.1:1, and more").unwrap();
         let _a = list(dir.path(), "127.0.0.1:1").unwrap();
-        assert_eq!(listed(dir.path()), ["127.0.0.1:1"]);
+        assert_eq!(listed(dir.path()).unwrap(), ["127.0.0.1:1"]);
     }
 
     #[test]
@@ -118,7 +120,7 @@ mod tests {
         std::fs::write(dir.path().join("127.0.0.1_1"), "127.0.0.1:1").unwrap();
         std::fs::write(dir.path().join("127.0.0.1_2"), "127.0.0.1:2").unwrap();
         let _a = list(dir.path(), "127.0.0.1:1").unwrap();
-        let mut all = listed(dir.path());
+        let mut all = listed(dir.path()).unwrap();
         all.sort();
         assert_eq!(all, ["127.0.0.1:1", "127.0.0.1:2", "127.0.0.1:7904"]);
     }
@@ -132,7 +134,7 @@ mod tests {
             for _ in 0..3 {
                 s.spawn(|| {
                     while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                        listed(dir.path());
+                        listed(dir.path()).unwrap();
                     }
                 });
             }

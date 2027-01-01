@@ -23,8 +23,8 @@
 //!
 //! With each peer:
 //!
-//! 1. **hello**: each side says its key and a fresh nonce, then signs the other's nonce, so each
-//!    knows the other holds the key it claims. A node's hello can carry its person's vouch for that
+//! 1. **hello**: each side says its key, then signs for it, so each knows the other holds the key it
+//!    claims. What it signs is below. A node's hello can carry its person's vouch for that
 //!    key (docs/NODE-KEYS.md): then the peer is the person's, and theirs is the key the app's policy
 //!    is asked about. Without one, it's the key itself. A key the app doesn't [know](App::knows) is
 //!    dropped.
@@ -49,11 +49,27 @@
 //! offered again at every reconcile. A peer can't forge an event, only withhold one: the defence is
 //! a second peer.
 //!
+//! **Encrypted, or plain** (docs/encrypted-sync.md). The side that connects decides: told what keys to
+//! expect, it encrypts (noise.rs), and never falls back to plain; told none, it speaks plain, as every ntwk
+//! did. The other waits for its first bytes, and answers in kind.
+//!
+//! - *Encrypted*, each side signs the handshake's hash, which no other connection has, and which side it is.
+//!   The one that accepted goes first; the one that connected says who it is only once that's a key it
+//!   expected. And the one that accepted takes only a key it [allows](Sync::allow). Until a peer has signed, no
+//!   other frame is taken from it.
+//! - *Plain*, each signs a nonce the other made. That doesn't say which connection it's for, so a peer that
+//!   relays both sides' hellos can pass as either. It's here until every ntwk speaks the other.
+//!
+//! A frame whose word isn't the protocol's is the app's: [`Out::frames`] hands it on, and [`Sync::seal`] makes
+//! the app's own bytes fit to send.
+//!
 //! Frames: `<len>\n<payload>`, the payload a word and its arguments:
 //!
 //! ```text
-//! hello <key> <nonce>                then, if it has one, LF and its vouch: 64-byte signature, text
-//! auth <signature hex>               over "ntwk-sync 1 <the other side's nonce>"
+//! hello <key>                        plain, then a space and a nonce. Then, if it has one, LF and its
+//!                                    vouch: 64-byte signature, text
+//! auth <signature hex>               over "ntwk-sync 2 <connects|accepts> <the handshake's hash>", by which
+//!                                    side it is; plain, over "ntwk-sync 1 <the other side's nonce>"
 //! subscribe <scope>...
 //! range <scope> <prefix|-> <sum> <count>
 //! have <scope> <prefix|-> <id>...
@@ -63,13 +79,13 @@
 //! part <bytes>, end <bytes>          an event frame too big to go at once: its pieces, in order
 //! ```
 //!
-//! Not yet: unsubscribing a live connection; encryption; binding the handshake to the connection
-//! (a peer that relays both sides' hellos could pass as either).
+//! Not yet: unsubscribing a live connection.
 
 #![no_std]
 
 extern crate alloc;
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -77,12 +93,18 @@ use alloc::vec::Vec;
 use ed25519_dalek::{Signature, VerifyingKey};
 use ntwk_event::{hex_of_key, to_sign, vouched};
 
+mod noise;
+use noise::Noise;
+
 /// A range with this many ids or fewer is answered with the ids themselves
 pub const LIST_AT: usize = 32;
 /// The largest frame read: an event's text is at most 1 MiB
 pub const MAX_FRAME: usize = 2 << 20;
 /// The most scopes one subscribe names, and the most ids one want asks for
 const MAX_NAMES: usize = 4096;
+/// The largest frame taken on an encrypted connection from a peer that hasn't proved its key: room for a
+/// hello with its vouch
+const MAX_HELLO: usize = 4096;
 /// How many bytes of frames a side takes before it has dealt with them. A connection's sockets have to
 /// hold this and a [`PIECE`]: the smallest buffers in use, macOS's, are 128 KiB at each end
 pub const WINDOW: usize = 64 << 10;
@@ -100,8 +122,10 @@ pub trait App {
     fn key(&self) -> String;
     /// An ed25519 signature by that key
     fn sign(&mut self, data: &[u8]) -> Result<[u8; 64], String>;
-    /// A fresh random nonce, as hex
+    /// A fresh random nonce, as hex: for a plain connection
     fn nonce(&mut self) -> String;
+    /// 32 random bytes, fresh each time and told to nobody: an encrypted connection's key is made of them
+    fn random(&mut self) -> Result<[u8; 32], String>;
 
     /// May a peer holding this key connect at all?
     fn knows(&self, key: &str) -> bool;
@@ -155,6 +179,17 @@ pub struct Out {
     pub send: Vec<(String, Vec<u8>)>,
     /// with why
     pub close: Vec<(String, String)>,
+    /// frames that aren't the protocol's, in the order they came. The app knows them, or drops who sent them
+    pub frames: Vec<Frame>,
+}
+
+/// A frame of the app's own
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    pub conn: String,
+    /// whether the peer had proved its key when it said this. On an encrypted connection, always
+    pub proved: bool,
+    pub data: Vec<u8>,
 }
 
 impl Out {
@@ -178,10 +213,22 @@ enum Waiting {
     Rest(Vec<u8>, usize),
 }
 
+/// How a connection's bytes go
+enum Link {
+    /// the peer connected, and hasn't said anything yet
+    Unknown,
+    Plain,
+    Encrypted(Box<Noise>),
+}
+
 struct Conn {
+    link: Link,
+    /// the keys it may have, if this side connected and was told
+    expect: Vec<String>,
     buf: Vec<u8>,
+    /// plain: what the peer signs
     nonce: String,
-    /// the key it claimed, which it proves by signing the nonce
+    /// the key it claimed, which it proves by signing
     key: Option<String>,
     /// whose it is: the person who vouches for that key, or the key itself. What the app's policy
     /// is asked about
@@ -203,6 +250,16 @@ struct Conn {
 }
 
 impl Conn {
+    fn encrypted(&self) -> bool {
+        matches!(self.link, Link::Encrypted(_))
+    }
+
+    /// What a side signs to prove its key on this connection, if it's encrypted and the handshake is done
+    fn bound(&self, initiator: bool) -> Option<String> {
+        let Link::Encrypted(n) = &self.link else { return None };
+        Some(format!("ntwk-sync 2 {} {}", if initiator { "connects" } else { "accepts" }, n.hash()?))
+    }
+
     fn queue(&mut self, frame: String) {
         self.waiting.push_back(Waiting::Frame(frame.into_bytes()));
     }
@@ -229,6 +286,7 @@ pub struct PeerState {
     pub initiator: bool,
     /// the scopes active on it
     pub scopes: Vec<String>,
+    pub encrypted: bool,
 }
 
 /// The protocol's state: every connection an app has open to a peer
@@ -239,6 +297,8 @@ pub struct Sync {
     came_from: BTreeMap<String, String>,
     /// this side's vouch, an event file: every hello carries it
     vouch: Option<Vec<u8>>,
+    /// the keys nodes may connect here with, encrypted
+    allowed: BTreeSet<String>,
 }
 
 fn is_hex(s: &str) -> bool {
@@ -269,6 +329,12 @@ fn hex(b: &[u8]) -> String {
 /// How many more bytes a frame says its sender takes, if that's what it says
 fn more_wanted(frame: &[u8]) -> Option<usize> {
     core::str::from_utf8(frame.strip_prefix(b"want +")?).ok()?.parse().ok()
+}
+
+/// Whether a frame is the protocol's, by its word
+fn is_ours(frame: &[u8]) -> bool {
+    let word = frame.split(|&b| b == b' ').next().unwrap_or_default();
+    [&b"hello"[..], b"auth", b"subscribe", b"range", b"have", b"want", b"part", b"end", b"event"].contains(&word)
 }
 
 fn wire(prefix: &str) -> &str {
@@ -313,14 +379,34 @@ impl Sync {
         Ok(())
     }
 
-    /// A connection opened: this side connected (`initiator`) or accepted it. Answers its hello
-    pub fn open(&mut self, app: &mut impl App, conn: &str, initiator: bool) -> Out {
-        let nonce = app.nonce();
+    /// The keys of the nodes that may connect here, encrypted: these and no others, from now on. One that's
+    /// connected so with another key is dropped, whichever side connected. A plain connection isn't held to it
+    pub fn allow(&mut self, keys: impl IntoIterator<Item = String>) -> Out {
+        self.allowed = keys.into_iter().collect();
+        let gone: Vec<(String, String)> = self
+            .conns
+            .iter()
+            .filter(|(_, c)| c.encrypted() && c.verified)
+            .filter_map(|(id, c)| Some((id.clone(), c.key.clone().filter(|k| !self.allowed.contains(k))?)))
+            .collect();
+        let mut out = Out::default();
+        for (conn, key) in gone {
+            self.fail(&mut out, &conn, format!("ed25519:{} isn't listed any more", key));
+        }
+        out
+    }
+
+    /// A connection opened: this side connected (`initiator`) or accepted it. Connecting, `expect` has the keys
+    /// the node there may have, and the connection is encrypted; with none, it's plain. Accepting, the peer's
+    /// first bytes say which
+    pub fn open(&mut self, app: &mut impl App, conn: &str, initiator: bool, expect: &[String]) -> Out {
         self.conns.insert(
             conn.to_string(),
             Conn {
+                link: Link::Unknown,
+                expect: expect.to_vec(),
                 buf: Vec::new(),
-                nonce: nonce.clone(),
+                nonce: String::new(),
                 key: None,
                 whose: None,
                 verified: false,
@@ -336,13 +422,105 @@ impl Sync {
             },
         );
         let mut out = Out::default();
-        let mut hello = format!("hello {} {}", app.key(), nonce).into_bytes();
+        if initiator {
+            if let Err(why) = self.begin(app, conn, !expect.is_empty(), &mut out) {
+                self.fail(&mut out, conn, why);
+            }
+        }
+        self.sealed(out)
+    }
+
+    /// Start speaking on a connection
+    fn begin(&mut self, app: &mut impl App, conn: &str, encrypt: bool, out: &mut Out) -> Result<(), String> {
+        let c = self.conns.get_mut(conn).ok_or("no such connection")?;
+        if encrypt {
+            c.link = Link::Encrypted(Box::new(Noise::new(app.random()?, c.initiator)?));
+            return Ok(());
+        }
+        c.link = Link::Plain;
+        c.nonce = app.nonce();
+        let nonce = format!(" {}", c.nonce);
+        out.frame(conn, &self.hello(app, &nonce));
+        Ok(())
+    }
+
+    fn hello(&self, app: &impl App, nonce: &str) -> Vec<u8> {
+        let mut hello = format!("hello {}{}", app.key(), nonce).into_bytes();
         if let Some(file) = &self.vouch {
             hello.push(b'\n');
             hello.extend_from_slice(file);
         }
-        out.frame(conn, &hello);
+        hello
+    }
+
+    /// Say who this side is on an encrypted connection, and sign for it
+    fn prove(&self, app: &mut impl App, conn: &str, out: &mut Out) -> Result<(), String> {
+        let c = self.conns.get(conn).ok_or("no such connection")?;
+        let sig = app.sign(c.bound(c.initiator).ok_or("a handshake that isn't done")?.as_bytes())?;
+        out.frame(conn, &self.hello(app, ""));
+        out.frame(conn, format!("auth {}", hex(&sig)).as_bytes());
+        Ok(())
+    }
+
+    /// Bytes came on a connection: keep what they say
+    fn hear(&mut self, app: &mut impl App, conn: &str, data: &[u8], out: &mut Out) -> Result<(), String> {
+        let c = self.conns.get(conn).ok_or("no such connection")?;
+        if let (Link::Unknown, Some(first)) = (&c.link, data.first()) {
+            self.begin(app, conn, !first.is_ascii_digit(), out)?;
+        }
+        let c = self.conns.get_mut(conn).ok_or("no such connection")?;
+        let Link::Encrypted(n) = &mut c.link else {
+            c.buf.extend_from_slice(data);
+            return Ok(());
+        };
+        let shaking = n.hash().is_none();
+        c.buf.extend_from_slice(&n.receive(data)?);
+        if shaking && n.hash().is_some() && !c.initiator {
+            self.prove(app, conn, out)?;
+        }
+        Ok(())
+    }
+
+    /// Make what's to be sent fit for the wire: the last thing each call does
+    fn sealed(&mut self, mut out: Out) -> Out {
+        let mut said: BTreeMap<String, Vec<u8>> = core::mem::take(&mut out.send).into_iter().collect();
+        let mut broke = Vec::new();
+        for (conn, c) in &mut self.conns {
+            let mut bytes = said.remove(conn).unwrap_or_default();
+            if let Link::Encrypted(n) = &mut c.link {
+                let mut all = n.first();
+                if !bytes.is_empty() {
+                    match n.seal(&bytes) {
+                        Ok(b) => all.extend_from_slice(&b),
+                        Err(why) => {
+                            broke.push((conn.clone(), why));
+                            continue;
+                        }
+                    }
+                }
+                bytes = all;
+            }
+            if !bytes.is_empty() {
+                out.send.push((conn.clone(), bytes));
+            }
+        }
+        for (conn, why) in broke {
+            self.fail(&mut out, &conn, why);
+        }
         out
+    }
+
+    /// Bytes the app has to say on a connection itself, frames of its own (`<len>\n<payload>`), as they go on the
+    /// wire: send them at once, in the order they were sealed. Encrypted, it's an error until the peer has proved
+    /// its key
+    pub fn seal(&mut self, conn: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+        let c = self.conns.get_mut(conn).ok_or("no such connection")?;
+        match &mut c.link {
+            Link::Unknown => Err("the peer hasn't said anything yet".to_string()),
+            Link::Plain => Ok(data.to_vec()),
+            Link::Encrypted(_) if !c.verified => Err("the peer hasn't proved its key yet".to_string()),
+            Link::Encrypted(n) => n.seal(data),
+        }
     }
 
     /// A connection closed
@@ -354,8 +532,13 @@ impl Sync {
     /// Bytes arrived on a connection
     pub fn receive(&mut self, app: &mut impl App, conn: &str, data: &[u8]) -> Out {
         let mut out = Out::default();
-        let Some(c) = self.conns.get_mut(conn) else { return out };
-        c.buf.extend_from_slice(data);
+        if !self.conns.contains_key(conn) {
+            return out;
+        }
+        if let Err(why) = self.hear(app, conn, data, &mut out) {
+            self.fail(&mut out, conn, why);
+            return self.sealed(out);
+        }
         loop {
             let frame = match self.take_frame(conn) {
                 Ok(Some(f)) => f,
@@ -365,6 +548,16 @@ impl Sync {
                     break;
                 }
             };
+            if !is_ours(&frame) {
+                // it doesn't count towards what this side takes: who sent it didn't count it either
+                let Some(c) = self.conns.get(conn) else { break };
+                if c.encrypted() && !c.verified {
+                    self.fail(&mut out, conn, "a frame before the handshake".to_string());
+                    break;
+                }
+                out.frames.push(Frame { conn: conn.to_string(), proved: c.verified, data: frame });
+                continue;
+            }
             if let Err(why) = self.handle(app, conn, &frame, &mut out) {
                 self.fail(&mut out, conn, why);
                 break;
@@ -378,7 +571,7 @@ impl Sync {
             c.read = 0;
         }
         self.release(app, &mut out);
-        out
+        self.sealed(out)
     }
 
     /// The app's policy changed: subscribe each connection to what it should now sync, and start
@@ -387,7 +580,7 @@ impl Sync {
         let mut out = Out::default();
         self.subscribe_all(app);
         self.release(app, &mut out);
-        out
+        self.sealed(out)
     }
 
     /// The app's node stored these events, each with its scopes: push them. An event of a scope a
@@ -406,14 +599,14 @@ impl Sync {
             self.came_from.remove(id);
         }
         self.release(app, &mut out);
-        out
+        self.sealed(out)
     }
 
     /// Every connection: whose it is and its active scopes
     pub fn peers(&self) -> Vec<PeerState> {
         self.conns
             .iter()
-            .map(|(id, c)| PeerState { conn: id.clone(), key: c.whose.clone().filter(|_| c.verified), initiator: c.initiator, scopes: c.active().cloned().collect() })
+            .map(|(id, c)| PeerState { conn: id.clone(), key: c.whose.clone().filter(|_| c.verified), initiator: c.initiator, scopes: c.active().cloned().collect(), encrypted: c.encrypted() })
             .collect()
     }
 
@@ -421,6 +614,8 @@ impl Sync {
 
     fn fail(&mut self, out: &mut Out, conn: &str, why: String) {
         out.close.push((conn.to_string(), why));
+        // nothing more goes to it: not what it was about to be told, least of all unsealed
+        out.send.retain(|(c, _)| c != conn);
         self.closed(conn);
     }
 
@@ -430,7 +625,7 @@ impl Sync {
             return if c.buf.len() >= 12 { Err("a frame without a length".to_string()) } else { Ok(None) };
         };
         let len: usize = core::str::from_utf8(&c.buf[..nl]).ok().and_then(|n| n.parse().ok()).ok_or("a bad frame length")?;
-        if len > MAX_FRAME {
+        if len > if c.encrypted() && !c.verified { MAX_HELLO } else { MAX_FRAME } {
             return Err(format!("a frame of {} bytes", len));
         }
         if c.buf.len() < nl + 1 + len {
@@ -536,8 +731,9 @@ impl Sync {
                     None => (rest, None),
                 };
                 let line = core::str::from_utf8(line).map_err(|_| "hello: not text")?;
-                let (key, nonce) = line.split_once(' ').ok_or("hello: wants a key and a nonce")?;
-                if !is_id(key) || nonce.is_empty() || nonce.len() > 64 || !is_hex(nonce) {
+                let encrypted = self.conns.get(conn).map_or(false, |c| c.encrypted());
+                let (key, nonce) = if encrypted { (line, "") } else { line.split_once(' ').ok_or("hello: wants a key and a nonce")? };
+                if !is_id(key) || nonce.is_empty() != encrypted || nonce.len() > 64 || !is_hex(nonce) {
                     return Err("hello: a bad key or nonce".to_string());
                 }
                 let whose = match vouch {
@@ -558,6 +754,9 @@ impl Sync {
                     c.key = Some(key.to_string());
                     c.whose = Some(whose);
                 }
+                if encrypted {
+                    return Ok(());
+                }
                 let sig = app.sign(format!("ntwk-sync 1 {}", nonce).as_bytes())?;
                 out.frame(conn, format!("auth {}", hex(&sig)).as_bytes());
                 Ok(())
@@ -565,13 +764,26 @@ impl Sync {
             "auth" => {
                 let sig = unhex(text()?).filter(|b| b.len() == 64).ok_or("auth: not a signature")?;
                 let c = self.conns.get(conn).ok_or("no such connection")?;
-                let key = c.key.clone().ok_or("auth before hello")?;
-                if !verify(&key, format!("ntwk-sync 1 {}", c.nonce).as_bytes(), &sig) {
+                if c.verified {
+                    return Err("auth: a second one".to_string());
+                }
+                let (key, encrypted, initiator) = (c.key.clone().ok_or("auth before hello")?, c.encrypted(), c.initiator);
+                let signed = if encrypted { c.bound(!initiator).ok_or("auth before the handshake")? } else { format!("ntwk-sync 1 {}", c.nonce) };
+                if !verify(&key, signed.as_bytes(), &sig) {
                     return Err("auth: a signature that doesn't verify".to_string());
+                }
+                if encrypted && initiator && !c.expect.contains(&key) {
+                    return Err(format!("the node there is ed25519:{}, not ed25519:{}", key, c.expect.join(" or ed25519:")));
+                }
+                if encrypted && !initiator && !self.allowed.contains(&key) {
+                    return Err(format!("ed25519:{} isn't listed here", key));
                 }
                 let whose = c.whose.clone().ok_or("auth before hello")?;
                 if !app.knows(&whose) {
                     return Err(format!("{}: a key this side doesn't sync with", &whose[..8]));
+                }
+                if encrypted && initiator {
+                    self.prove(app, conn, out)?;
                 }
                 self.conns.get_mut(conn).unwrap().verified = true;
                 // before anything that has it send much

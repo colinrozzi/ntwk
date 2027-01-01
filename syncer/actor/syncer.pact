@@ -18,9 +18,18 @@ record close {
     why: string,
 }
 
+// a frame that isn't the protocol's: the app's own
+record frame {
+    conn: string,
+    // whether the peer had proved its key when it said this. On an encrypted connection, always
+    proved: bool,
+    data: list<u8>,
+}
+
 record out {
     send: list<send>,
     close: list<close>,
+    frames: list<frame>,
 }
 
 record peer {
@@ -28,6 +37,7 @@ record peer {
     key: option<string>,
     initiator: bool,
     scopes: list<string>,
+    encrypted: bool,
 }
 
 record stored-event {
@@ -80,6 +90,14 @@ record done {
     sent: u32,
     // the connections it dropped, for an app that keeps something by connection: they're gone, on-close or not
     dropped: list<string>,
+    // what came that isn't the protocol's
+    frames: list<frame>,
+}
+
+// what set-peers did, and the lines it couldn't read, with why
+record listed {
+    done: done,
+    bad: list<string>,
 }
 
 // a peer to stay connected to
@@ -101,13 +119,15 @@ imports {
     }
     theater:simple/random {
         random-u64: func() -> u64,
+        random-bytes: func(len: u32) -> result<list<u8>, string>,
     }
     theater:simple/message-server-host {
         register: func() -> result<_, string>,
     }
     ntwk:peers/connections {
         setup: func(listen: string) -> result<_, string>,
-        add-peer: func(address: string) -> bool,
+        add-peer: func(line: string) -> result<done, string>,
+        set-peers: func(lines: list<string>) -> listed,
         tick: func() -> bool,
         addresses: func() -> list<address>,
         peers: func() -> list<peer>,
@@ -148,6 +168,7 @@ exports {
     ntwk:sync/app.key: func() -> string,
     ntwk:sync/app.sign: func(data: list<u8>) -> result<list<u8>, string>,
     ntwk:sync/app.nonce: func() -> string,
+    ntwk:sync/app.random: func() -> result<list<u8>, string>,
     ntwk:sync/app.knows: func(key: string) -> bool,
     ntwk:sync/app.offer: func(key: string) -> list<string>,
     ntwk:sync/app.take-up: func(key: string, scope: string) -> bool,
@@ -163,8 +184,12 @@ exports {
     // once: the node to sync, and where to listen for peers. Answers whose node it is, by the
     // person's key (64 hex): what someone else names to sync with it
     ntwk:sync/syncer.setup: func(node: string, listen: string) -> result<string, string>,
-    // a peer to stay connected to, as host:port. It answers before it's connected
-    ntwk:sync/syncer.add-peer: func(address: string) -> result<_, string>,
+    // a peer to keep, as a line of the peers folder: `<host:port>`, `<host:port> ed25519:<its node's key>`, or that
+    // key alone, for a node that connects here (peers/peers.pact). It answers before it's connected
+    ntwk:sync/syncer.add-peer: func(line: string) -> result<_, string>,
+    // every line the peers folder has now: one that's gone since the last is a peer no more. An error says
+    // which it couldn't read: the others count
+    ntwk:sync/syncer.set-peers: func(lines: list<string>) -> result<_, string>,
     // sync a state machine with the nodes of these keys, and with my own nodes
     ntwk:sync/syncer.sync: func(sm: string, keys: list<string>) -> result<_, string>,
     // sync every state machine with my own nodes, taking up any they have

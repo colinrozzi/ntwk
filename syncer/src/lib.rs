@@ -56,7 +56,7 @@ pub struct Options {
     pub listen: String,
     /// list this syncer there, and sync with every other one listed: none to skip
     pub peers_dir: Option<PathBuf>,
-    /// peers to stay connected to, besides those
+    /// peers to keep, besides those, each a line as in that folder ([`Syncer::add_peer`])
     pub peers: Vec<String>,
     /// sync every state machine with my own nodes (those my key vouches for: docs/NODE-KEYS.md)
     pub everything: bool,
@@ -85,8 +85,8 @@ pub struct Syncer {
 
 /// An actor that syncs, found by the others on this machine: its address is listed in a folder
 /// while this lives (one whose process was killed is taken out by the others: peers.rs), and every few
-/// seconds the actor is told of every address listed there (`<interface>.add-peer`) and nudged to
-/// reconnect (`<interface>.tick`). The default syncer uses it, and so can an app that syncs on its own (its own folder, so it only meets its own kind)
+/// seconds the actor is given every line listed there (`<interface>.set-peers`, which answers an error for those
+/// it can't read) and nudged to reconnect (`<interface>.tick`). The default syncer uses it, and so can an app that syncs on its own (its own folder, so it only meets its own kind)
 pub struct Discovery {
     _listed: Option<peers::Listed>,
     ticker: tokio::task::JoinHandle<()>,
@@ -94,22 +94,38 @@ pub struct Discovery {
 
 /// List `listen` in `dir` (none: list nowhere, only tick), and keep the actor connected
 pub fn discover(handle: ActorHandle, interface: &str, listen: String, dir: Option<PathBuf>) -> Result<Discovery, String> {
-    let listed = dir.as_deref().map(|dir| peers::list(dir, &listen)).transpose()?;
+    let entry = dir.as_deref().map(|dir| peers::list(dir, &listen)).transpose()?;
     let interface = interface.to_string();
     let ticker = tokio::spawn(async move {
+        // what went wrong last, so it's said once
+        let mut wrong = None;
         loop {
             if let Some(dir) = &dir {
-                for address in peers::listed(dir) {
-                    if address != listen {
-                        let _ = ntwk_host::call(&handle, &format!("{interface}.add-peer"), vec![Value::String(address)]).await;
+                // what can't be read now changes nothing: it isn't an empty folder
+                let set = match listed(dir, &listen) {
+                    Ok(lines) => ntwk_host::call(&handle, &format!("{interface}.set-peers"), vec![strings(&lines)]).await.map(|_| ()),
+                    Err(e) => Err(e),
+                }
+                .err();
+                if set != wrong {
+                    if let Some(e) = &set {
+                        eprintln!("ntwk: peers in {}: {e}", dir.display());
                     }
+                    wrong = set;
                 }
             }
             let _ = ntwk_host::call(&handle, &format!("{interface}.tick"), vec![]).await;
             tokio::time::sleep(TICK).await;
         }
     });
-    Ok(Discovery { _listed: listed, ticker })
+    Ok(Discovery { _listed: entry, ticker })
+}
+
+/// Every line in a peers folder but this address's own: what an app that only looks there, and doesn't list itself,
+/// gives its syncer's `set-peers`. An error is for the folder: don't take it for an empty one
+pub fn listed(dir: &std::path::Path, but: &str) -> Result<Vec<String>, String> {
+    let lines = peers::listed(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(lines.into_iter().filter(|l| l.split_whitespace().next() != Some(but)).collect())
 }
 
 impl Drop for Discovery {
@@ -166,9 +182,11 @@ impl Syncer {
         &self.key
     }
 
-    /// Stay connected to this peer. It answers before it's connected, however long the peer takes
-    pub async fn add_peer(&self, address: &str) -> Result<(), String> {
-        call(&self.handle, "add-peer", vec![Value::String(address.to_string())]).await.map(|_| ())
+    /// Keep this peer, for as long as this runs: a line as in the peers folder, `<host:port>` to stay connected to,
+    /// with ` ed25519:<its node's key>` after it to be encrypted, or only that key, for a node that connects here. It
+    /// answers before it's connected, however long the peer takes
+    pub async fn add_peer(&self, line: &str) -> Result<(), String> {
+        call(&self.handle, "add-peer", vec![Value::String(line.to_string())]).await.map(|_| ())
     }
 
     /// Sync a state machine with the nodes of these people, by their keys (and with my own)

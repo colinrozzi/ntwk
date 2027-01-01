@@ -93,7 +93,7 @@ exports, so Theater's callbacks: connections, messages) composed with the packs 
 `./build.sh` puts them in `build/`:
 
 - `ntwk-sync.wasm` (sync/package): the sync protocol. Exports `ntwk:sync/protocol`; imports
-  `ntwk:sync/app`, which the actor gives it: its key, its node, its policy. No host imports.
+  `ntwk:sync/app`, which the actor gives it: its key, its node, its policy, and randomness. No host imports.
 - `ntwk-causal.wasm` (causal/package): causal delivery. An app gives it a ntwk's events as they come,
   and gets each back once all its parents in that ntwk have been, in an order every node agrees on
   (by depth, then id). It knows the heads, and what waits for which missing parents. Exports
@@ -205,8 +205,24 @@ setup. A node holds a lock on its entry there, `<address>.held`, for as long as 
 remove one nobody holds, so a killed node doesn't stay listed. A file with any other name is yours: write an
 address in one to list a node elsewhere, and no reader removes it.
 
-Someone else's node: `ntwk peer <host:port>`, and `ntwk sync <ntwk> <their key>` on each side (`ntwk sync`
-shows yours on its `key` line).
+Someone else's node: `ntwk peer <host:port> <its node's key>`, and `ntwk sync <ntwk> <their key>` on each side
+(`ntwk sync` shows yours on its `key` line).
 
-Not yet: unsubscribing a live connection; encryption; binding the handshake to the connection;
+### Encrypted, between machines
+
+Two nodes that name each other's keys talk encrypted, over plain TCP, and only to each other
+([docs/encrypted-sync.md](docs/encrypted-sync.md)). `ntwk key` prints a node's key. Write a file on each machine, in
+the peers folder:
+
+```sh
+echo 127.0.0.1:7901 ed25519:<the box's key> > ~/.local/share/ntwk/peers/box    # the side that connects, by a tunnel
+echo ed25519:<the laptop's key> > ~/.local/share/ntwk/peers/laptop             # the side it connects to
+```
+
+It's read every few seconds. Taking a line out closes what's open with that node. A file with only an address
+still syncs in plain, for this release: a node takes plain connections from anyone who can reach it, so don't
+open its port beyond the machine yet. Add keys only once every ntwk that reads the folder knows them: an older one
+takes the whole line for an address.
+
+Not yet: unsubscribing a live connection; dropping plain connections;
 learning of a ntwk before syncing it (an invite); withdrawing a vouch.

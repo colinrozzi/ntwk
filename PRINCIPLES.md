@@ -146,6 +146,33 @@ It isn't in ntwk-sync's own pack, so that an actor that brings its bytes another
 
 *Decided in building, ticket t-a5909d583233 (2026-12-31).*
 
+## Nodes encrypt between themselves, and talk only to keys they were given
+
+Sync runs over plain TCP. Each connection makes throwaway keys and encrypts with them (Noise's `NN`), and inside that each
+side signs that connection with its node's key. A node takes, and connects to, only keys named in its peers folder.
+
+**Why:** Colin: "maybe we have our nodes encrypt their traffic with a private key, and we populate public keys on our
+different nodes", and "I think our ntwks should just operate off tcp connections". A node has a key already, and
+signing is all an actor can do with it, so there's no second key. A signature over the connection is no good on
+another, so nobody in between can pass it on, as they could when it was over a nonce.
+
+**So:**
+
+- The crypto runs in the guest, in ntwk-sync, which still does no I/O. Theater needs no change. The throwaway keys are
+  on the actor's chain, with everything that was said; the node's key never is.
+- A connection to a key is never spoken in plain, whatever the other side does. What can't be read in a
+  peers file is an error, never plain.
+- The folder says which nodes may connect, and the app's policy still says what they get. A vouch lets nobody in by
+  itself, as one can't be withdrawn. Taking a line out closes what's open.
+- For one release a node speaks plain too: to an address listed without a key, and with whoever connects so. The next drops
+  it, and only then is a node that isn't listed kept out.
+
+[docs/encrypted-sync.md](docs/encrypted-sync.md) has the design, and what was rejected.
+
+*Encryption, keys on each node and plain TCP: Colin, 2027-01-01. The design was proposed in ticket t-2197322db3b6, and Colin
+read it the same day: "great! I like it, go for it". How a bad line is treated was decided in building, same
+ticket.*
+
 ## A ntwk's scope is its id's bare hex
 
 On the wire a ntwk is named as every event is there: by the 64 hex of its id, without the `sha256:`.
