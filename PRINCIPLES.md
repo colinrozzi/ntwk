@@ -252,7 +252,8 @@ imports it, here and in each app, also where no one calls it.
 **So:** an interface that others import doesn't change unless what it has is wrong. A function that's new goes in another, which only who
 uses it names.
 
-*Ticket t-b55dbbcf3b9c, by its plan and that plan's review.*
+*That `head` has one of its own: ticket t-b55dbbcf3b9c, by its plan and that plan's review. That it's so for whatever is added: decided in
+building, ticket t-45a036240e1c, for the same reason.*
 
 ## Apps own their lifecycle, and every front end has its own node
 
