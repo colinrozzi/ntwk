@@ -492,6 +492,27 @@ async fn an_app_signs_as_its_node() {
     }
 }
 
+/// How far its node's log goes, as an app asks it through ntwk-client: nothing at first, then all it stored
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_asks_how_much_its_node_has() {
+    let (home, keys) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let builder = ntwk_host::Builder::with_keys(home.path(), keys.path());
+    let commands = builder.commands();
+    let host = builder.start().await.unwrap();
+    let wasm = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../build/ntwk-client.wasm")).unwrap();
+    let app = package(&commands, &wasm, vec![HandlerConfig::unit("rpc"), ntwk_host::keys(&[])]).await;
+    let head = || ntwk_host::call(&app, "ntwk:client/log.head", vec![]);
+    assert!(head().await.is_err(), "it has no node yet");
+    ntwk_host::call(&app, "ntwk:client/node.use", vec![Value::String(host.node().to_string())]).await.unwrap();
+    assert_eq!(head().await, Ok(Value::U64(0)));
+    let k = SigningKey::from_bytes(&[5; 32]);
+    let g = event(&k, None, "kind chat\nname a\n");
+    for (e, n) in [(&g, 1), (&event(&k, Some(&g.0), "hi\n"), 2), (&g, 2)] {
+        ntwk_host::call(&app, "ntwk:client/node.admit", vec![bytes(&[e.1.as_slice(), &e.2].concat())]).await.unwrap();
+        assert_eq!(head().await, Ok(Value::U64(n)), "one it has isn't stored again");
+    }
+}
+
 // ── many nodes of one person, and peers that don't read ─────────────────────
 
 /// The key a folder of keys has for the person

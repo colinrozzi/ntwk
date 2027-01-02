@@ -350,6 +350,11 @@ fn list(ntwk: String, after: u64) -> Value {
     answer(r, ValueType::Record("listed".to_string()))
 }
 
+#[export(name = "ntwk:client/log.head")]
+fn head() -> Value {
+    answer(node("head", vec![]), ValueType::U64)
+}
+
 #[export(name = "ntwk:client/events.read")]
 fn read_export(text: Vec<u8>) -> Value {
     answer(read(&text).map(event_value), ValueType::Record("event".to_string()))

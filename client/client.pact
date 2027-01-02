@@ -89,6 +89,12 @@ exports {
     ntwk:client/store.has: func(ids: list<string>) -> result<list<bool>, string>,
     ntwk:client/store.list: func(ntwk: string, after: u64) -> result<listed, string>,
 
+    // The position of the last event the node has stored (0: none yet), of any ntwk. A watch from 0 of every ntwk
+    // tells of it last, of what was there when this was asked: so an app that has been told that far has read its store.
+    // An interface of its own, as a link is to a whole one: one more function in another would break every pact
+    // that imports that
+    ntwk:client/log.head: func() -> result<u64, string>,
+
     // read an event's text
     ntwk:client/events.read: func(text: list<u8>) -> result<event, string>,
     // read a watch notification: the events it tells of, which this asks the node for. None if the
