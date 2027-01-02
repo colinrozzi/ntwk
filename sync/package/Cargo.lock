@@ -521,7 +521,7 @@ dependencies = [
 [[package]]
 name = "theater-guest"
 version = "0.1.0"
-source = "git+https://github.com/colinrozzi/theater?branch=main#608966fcf7bb3c18459f5a5c2d280510767b71d4"
+source = "git+https://github.com/colinrozzi/theater?branch=main#1bfb710aea525d33f847dabe42d51933e4213401"
 dependencies = [
  "packr-guest",
  "theater-guest-macros",
@@ -530,7 +530,7 @@ dependencies = [
 [[package]]
 name = "theater-guest-macros"
 version = "0.1.0"
-source = "git+https://github.com/colinrozzi/theater?branch=main#608966fcf7bb3c18459f5a5c2d280510767b71d4"
+source = "git+https://github.com/colinrozzi/theater?branch=main#1bfb710aea525d33f847dabe42d51933e4213401"
 dependencies = [
  "proc-macro2",
  "quote",

@@ -10,7 +10,7 @@ use theater::actor::ActorHandle;
 use theater::config::actor_manifest::{FileSystemHandlerConfig, HandlerConfig, ManifestConfig};
 use theater::config::inheritance::HandlerPermissionPolicy;
 use theater::handler::HandlerRegistry;
-use theater::messages::{default_init_state, TheaterCommand};
+use theater::messages::TheaterCommand;
 use theater::pack_bridge::Value;
 use theater::utils::ResourceCache;
 use theater_handler_filesystem::FileSystemHandler;
@@ -60,8 +60,8 @@ pub async fn start(root: &Path) -> ActorHandle {
             handlers,
         };
         let (s_tx, s_rx) = oneshot::channel();
-        tx.send(TheaterCommand::SetupActor { wasm_bytes, name: Some(name.into()), manifest: Some(manifest), init_state: default_init_state(), response_tx: s_tx, subscription_tx: None, parent_id: None }).unwrap();
-        ids.push(timeout(WAIT, s_rx).await.unwrap().unwrap().expect("setup"));
+        tx.send(TheaterCommand::SpawnActor { actor_id: None, wait: true, wasm_bytes, name: Some(name.into()), manifest: Some(manifest), init_state: Value::Tuple(vec![]), response_tx: s_tx, subscription_tx: None, parent_id: None }).unwrap();
+        ids.push(timeout(WAIT, s_rx).await.unwrap().unwrap().expect("it starts"));
     }
     let mut handles = Vec::new();
     for id in &ids {
@@ -69,7 +69,6 @@ pub async fn start(root: &Path) -> ActorHandle {
         tx.send(TheaterCommand::GetActorHandle { actor_id: *id, response_tx: h_tx }).unwrap();
         handles.push(timeout(WAIT, h_rx).await.unwrap().unwrap().expect("handle"));
     }
-    handles[0].call_function("theater:simple/actor.init".into(), Value::Tuple(vec![])).await.expect("init");
     let client = handles.pop().unwrap();
     call(&client, "node.use", vec![s(&ids[0].to_string())]).await.expect("use");
     client

@@ -24,7 +24,7 @@ use theater::config::actor_manifest::{FileSystemHandlerConfig, HandlerConfig, Ma
 use theater::config::inheritance::HandlerPermissionPolicy;
 use theater::handler::{Handler, HandlerRegistry};
 use theater::id::TheaterId;
-use theater::messages::{default_init_state, TheaterCommand};
+use theater::messages::TheaterCommand;
 use theater::pack_bridge::Value;
 use theater::utils::ResourceCache;
 use theater_handler_filesystem::FileSystemHandler;
@@ -223,24 +223,22 @@ impl Host {
         };
         let (s_tx, s_rx) = oneshot::channel();
         self.tx
-            .send(TheaterCommand::SetupActor {
+            .send(TheaterCommand::SpawnActor {
+                actor_id: None,
                 wasm_bytes: wasm.to_vec(),
                 name: Some(name.to_string()),
                 manifest: Some(manifest),
-                init_state: default_init_state(),
+                init_state: Value::Tuple(vec![]),
+                wait: true,
                 response_tx: s_tx,
                 subscription_tx: None,
                 parent_id: None,
             })
             .map_err(|e| e.to_string())?;
-        let id = s_rx.await.map_err(|e| e.to_string())?.map_err(|e| format!("{name}: {e:?}"))?;
+        let id = s_rx.await.map_err(|e| e.to_string())?.map_err(|e| format!("{name} didn't start: {e}"))?;
         let (h_tx, h_rx) = oneshot::channel();
         self.tx.send(TheaterCommand::GetActorHandle { actor_id: id, response_tx: h_tx }).map_err(|e| e.to_string())?;
         let handle = h_rx.await.map_err(|e| e.to_string())?.ok_or(format!("{name}: no handle"))?;
-        handle
-            .call_function("theater:simple/actor.init".to_string(), Value::Tuple(vec![]))
-            .await
-            .map_err(|e| format!("{name} didn't start: {e:?}"))?;
         Ok((id, handle))
     }
 
