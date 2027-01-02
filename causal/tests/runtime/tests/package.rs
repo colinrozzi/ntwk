@@ -40,17 +40,19 @@ async fn start() -> ActorHandle {
         handlers: vec![],
     };
     let (s_tx, s_rx) = oneshot::channel();
-    tx.send(TheaterCommand::SetupActor {
+    tx.send(TheaterCommand::SpawnActor {
+        actor_id: None,
         wasm_bytes,
         name: Some("ntwk-causal".into()),
         manifest: Some(manifest),
         init_state: default_init_state(),
+        wait: true,
         response_tx: s_tx,
         subscription_tx: None,
         parent_id: None,
     })
     .unwrap();
-    let id = timeout(WAIT, s_rx).await.unwrap().unwrap().expect("setup");
+    let id = timeout(WAIT, s_rx).await.unwrap().unwrap().expect("it starts");
     let (h_tx, h_rx) = oneshot::channel();
     tx.send(TheaterCommand::GetActorHandle { actor_id: id, response_tx: h_tx }).unwrap();
     timeout(WAIT, h_rx).await.unwrap().unwrap().expect("handle")

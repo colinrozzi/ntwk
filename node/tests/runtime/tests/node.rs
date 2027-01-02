@@ -14,7 +14,7 @@ use theater::config::actor_manifest::{FileSystemHandlerConfig, HandlerConfig, Ma
 use theater::config::inheritance::HandlerPermissionPolicy;
 use theater::handler::HandlerRegistry;
 use theater::id::TheaterId;
-use theater::messages::{default_init_state, ActorMessage, TheaterCommand};
+use theater::messages::{ActorMessage, TheaterCommand};
 use theater::pack_bridge::{Value, ValueType};
 use theater::utils::ResourceCache;
 use theater_handler_filesystem::FileSystemHandler;
@@ -87,23 +87,22 @@ async fn start_with(root: &Path, router: MessageRouter, keys: &Path, grant: &[&s
         ],
     };
     let (s_tx, s_rx) = oneshot::channel();
-    tx.send(TheaterCommand::SetupActor {
+    tx.send(TheaterCommand::SpawnActor {
+        actor_id: None,
         wasm_bytes: wasm(),
         name: Some("ntwk-node".into()),
         manifest: Some(manifest),
-        init_state: default_init_state(),
+        init_state: Value::Tuple(vec![]),
+        wait: true,
         response_tx: s_tx,
         subscription_tx: None,
         parent_id: None,
     })
     .unwrap();
-    let id = timeout(WAIT, s_rx).await.unwrap().unwrap().expect("setup");
+    let id = timeout(WAIT, s_rx).await.unwrap().unwrap().expect("it starts");
     let (h_tx, h_rx) = oneshot::channel();
     tx.send(TheaterCommand::GetActorHandle { actor_id: id, response_tx: h_tx }).unwrap();
     let handle = timeout(WAIT, h_rx).await.unwrap().unwrap().expect("handle");
-    let init = handle.call_function("theater:simple/actor.init".into(), Value::Tuple(vec![])).await.expect("init");
-    // the host unwraps init's ok: a unit tuple means it started
-    assert!(matches!(init, Value::Tuple(ref t) if t.is_empty()) || matches!(init, Value::Result { value: Ok(_), .. }), "init: {init:?}");
     Node { handle }
 }
 

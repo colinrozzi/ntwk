@@ -24,7 +24,7 @@ use theater::config::actor_manifest::{FileSystemHandlerConfig, HandlerConfig, Ma
 use theater::config::inheritance::HandlerPermissionPolicy;
 use theater::handler::{Handler, HandlerRegistry};
 use theater::id::TheaterId;
-use theater::messages::{default_init_state, TheaterCommand};
+use theater::messages::TheaterCommand;
 use theater::pack_bridge::Value;
 use theater::utils::ResourceCache;
 use theater_handler_filesystem::FileSystemHandler;
@@ -61,6 +61,7 @@ pub struct Builder {
     rx: mpsc::UnboundedReceiver<TheaterCommand>,
     registry: HandlerRegistry,
     router: MessageRouter,
+    show_logs: bool,
 }
 
 impl Builder {
@@ -76,7 +77,6 @@ impl Builder {
         let (tx, rx) = mpsc::unbounded_channel();
         let router = MessageRouter::new();
         let mut registry = HandlerRegistry::new();
-        registry.register(SelfHandler::new(SelfHostConfig {}, tx.clone(), None));
         registry.register(FileSystemHandler::new(
             FileSystemHandlerConfig { path: Some(home.clone()), new_dir: None, allowed_commands: None },
             None,
@@ -85,12 +85,19 @@ impl Builder {
         registry.register(RpcHandler::new(tx.clone()));
         registry.register(KeysHandler::new(KeysHandlerConfig { dir: Some(keys.clone()) }));
         registry.register(RandomHandler::new(RandomHandlerConfig::default()));
-        Builder { home, keys, tx, rx, registry, router }
+        Builder { home, keys, tx, rx, registry, router, show_logs: true }
     }
 
     /// Another handler, for the actors that ask for it (tcp, runtime, ...)
     pub fn handler<H: Handler>(mut self, h: H) -> Self {
         self.registry.register(h);
+        self
+    }
+
+    /// Whether what actors log is printed, on stdout. It is unless you say otherwise: a command whose
+    /// stdout is its answer wants it off
+    pub fn show_logs(mut self, show: bool) -> Self {
+        self.show_logs = show;
         self
     }
 
@@ -104,7 +111,8 @@ impl Builder {
         for p in [self.home.join("node"), self.keys.clone()] {
             std::fs::create_dir_all(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         }
-        let Builder { home, tx, rx, registry, router, .. } = self;
+        let Builder { home, tx, rx, mut registry, router, show_logs, .. } = self;
+        registry.prepend(SelfHandler::new(SelfHostConfig {}, tx.clone(), None).with_show_logs(show_logs));
         let tx_rt = tx.clone();
         tokio::spawn(async move {
             match theater::theater_runtime::TheaterRuntime::new(tx_rt, rx, registry, Arc::new(ResourceCache::new()), theater_native::TokioSpawn).await {
@@ -215,24 +223,22 @@ impl Host {
         };
         let (s_tx, s_rx) = oneshot::channel();
         self.tx
-            .send(TheaterCommand::SetupActor {
+            .send(TheaterCommand::SpawnActor {
+                actor_id: None,
                 wasm_bytes: wasm.to_vec(),
                 name: Some(name.to_string()),
                 manifest: Some(manifest),
-                init_state: default_init_state(),
+                init_state: Value::Tuple(vec![]),
+                wait: true,
                 response_tx: s_tx,
                 subscription_tx: None,
                 parent_id: None,
             })
             .map_err(|e| e.to_string())?;
-        let id = s_rx.await.map_err(|e| e.to_string())?.map_err(|e| format!("{name}: {e:?}"))?;
+        let id = s_rx.await.map_err(|e| e.to_string())?.map_err(|e| format!("{name} didn't start: {e}"))?;
         let (h_tx, h_rx) = oneshot::channel();
         self.tx.send(TheaterCommand::GetActorHandle { actor_id: id, response_tx: h_tx }).map_err(|e| e.to_string())?;
         let handle = h_rx.await.map_err(|e| e.to_string())?.ok_or(format!("{name}: no handle"))?;
-        handle
-            .call_function("theater:simple/actor.init".to_string(), Value::Tuple(vec![]))
-            .await
-            .map_err(|e| format!("{name} didn't start: {e:?}"))?;
         Ok((id, handle))
     }
 

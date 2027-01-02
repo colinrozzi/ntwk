@@ -429,7 +429,7 @@ async fn my_nodes_learn_of_each_other_by_their_vouches() {
     assert_eq!(again.head().await, 2 * VOUCH);
 }
 
-/// A package on its own, as an actor: it has no init, which [`Host::spawn`] would call
+/// A package on its own, as an actor, by its handle
 async fn package(commands: &mpsc::UnboundedSender<TheaterCommand>, wasm: &[u8], handlers: Vec<HandlerConfig>) -> ActorHandle {
     let manifest = ManifestConfig {
         name: "app".into(),
@@ -443,16 +443,18 @@ async fn package(commands: &mpsc::UnboundedSender<TheaterCommand>, wasm: &[u8], 
         handlers,
     };
     let (response_tx, set_up) = oneshot::channel();
-    let setup = TheaterCommand::SetupActor {
+    let spawn = TheaterCommand::SpawnActor {
+        actor_id: None,
         wasm_bytes: wasm.to_vec(),
         name: Some("app".into()),
         manifest: Some(manifest),
         init_state: default_init_state(),
+        wait: true,
         response_tx,
         subscription_tx: None,
         parent_id: None,
     };
-    commands.send(setup).unwrap();
+    commands.send(spawn).unwrap();
     let actor_id = set_up.await.unwrap().unwrap();
     let (response_tx, handle) = oneshot::channel();
     commands.send(TheaterCommand::GetActorHandle { actor_id, response_tx }).unwrap();
