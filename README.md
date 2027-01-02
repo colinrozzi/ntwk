@@ -102,7 +102,7 @@ exports, so Theater's callbacks: connections, messages) composed with the packs 
 - `ntwk-peers.wasm` (peers/): the connections of an actor that syncs: it connects to peers and stays connected, takes
   connections in, and sends and drops as ntwk-sync says. The entry hands it Theater's tcp calls. Needs the tcp handler.
 - `ntwk-client.wasm` (client/): an app's client of its node: read events, and what a watch notification tells of;
-  write, sign and admit events; watch. Needs the rpc and keys handlers.
+  write, sign and admit events; watch; and how far the node's log goes. Needs the rpc and keys handlers.
 - `ntwk-syncer.wasm`: the default syncer, composed: `syncer/actor` + ntwk-sync + ntwk-peers + ntwk-client.
 
 And libraries beside the core, for apps that want them. Each is a crate that does no I/O, and in `package/` a pack

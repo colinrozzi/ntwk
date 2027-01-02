@@ -242,6 +242,18 @@ actor is an entry, which owns Theater's callbacks, plus packages.
 
 *Decided 2026-12-22.*
 
+## What a pack does more, it does in an interface of its own
+
+`ntwk-client` answers how far the node's log goes in `ntwk:client/log`, and not in `ntwk:client/node`.
+
+**Why:** two packs are linked if they agree on a whole interface, by its hash. One more function in one that's used breaks every pact that
+imports it, here and in each app, also where no one calls it.
+
+**So:** an interface that others import doesn't change unless what it has is wrong. A function that's new goes in another, which only who
+uses it names.
+
+*Ticket t-b55dbbcf3b9c, by its plan and that plan's review.*
+
 ## Apps own their lifecycle, and every front end has its own node
 
 There is no `ntwk app` command: the `ntwk` CLI runs a node, syncs and debugs. Each front end,
